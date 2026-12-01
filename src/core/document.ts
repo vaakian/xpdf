@@ -1,7 +1,7 @@
 import type { AsyncEngine } from '../engine';
 import { PDFError } from './errors';
 import { PDFPage } from './page';
-import type { DocumentInfo, FormField, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
+import type { Attachment, ColorInput, OutlineInput, ReplaceTextResult, StandardFont, DocumentInfo, FormField, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
 
 export type PageRef = PDFPage | number;
 
@@ -281,6 +281,80 @@ export class PDFDocument {
   /** Flatten every page: annotations and form fields become static content. */
   async flatten(options: { forPrint?: boolean } = {}): Promise<void> {
     for (const p of this._pages) await p.flatten(options);
+  }
+
+  // ------------------------------------------------------------------ editing
+
+  /**
+   * Embed a TrueType/OpenType font for `page.addText` (needed for CJK, Cyrillic, emoji, …).
+   * @returns a font id to pass as `font` option.
+   */
+  loadFont(data: Uint8Array | ArrayBuffer): Promise<number> {
+    this._check();
+    return this._engine.loadFont(this._id, data instanceof Uint8Array ? data : new Uint8Array(data));
+  }
+
+  /** Watermark every page (or the given ones). */
+  async addWatermark(
+    text: string,
+    options: { fontSize?: number; color?: ColorInput; opacity?: number; rotation?: number; font?: StandardFont | number; pages?: PageRef[] } = {},
+  ): Promise<void> {
+    const pages = options.pages ? options.pages.map((p) => this.getPage(this._index(p))) : this._pages;
+    for (const p of pages) await p.addWatermark(text, options);
+  }
+
+  /** Replace text on every page. */
+  async replaceText(search: string, replacement: string, options: { matchCase?: boolean; fallbackFont?: StandardFont | number } = {}): Promise<ReplaceTextResult> {
+    const total: ReplaceTextResult = { replaced: 0, skipped: 0 };
+    for (const p of this._pages) {
+      const r = await p.replaceText(search, replacement, options);
+      total.replaced += r.replaced;
+      total.skipped += r.skipped;
+    }
+    return total;
+  }
+
+  /** Redact (permanently remove) every occurrence of `query` in the document. Returns the number of occurrences. */
+  async redactText(query: string): Promise<number> {
+    let n = 0;
+    for (const p of this._pages) n += await p.redact(query);
+    return n;
+  }
+
+  // ------------------------------------------------------------------ attachments & outline
+
+  /** Embedded files. */
+  getAttachments(): Promise<Attachment[]> {
+    this._check();
+    return this._engine.getAttachments(this._id);
+  }
+
+  /** Read an embedded file's bytes. */
+  getAttachmentData(attachment: number | Attachment): Promise<Uint8Array> {
+    this._check();
+    return this._engine.getAttachmentData(this._id, typeof attachment === 'number' ? attachment : attachment.index);
+  }
+
+  /** Embed a file. */
+  addAttachment(name: string, data: Uint8Array | ArrayBuffer | string, options: { description?: string } = {}): Promise<void> {
+    this._check();
+    const bytes = typeof data === 'string' ? new TextEncoder().encode(data) : data instanceof Uint8Array ? data : new Uint8Array(data);
+    return this._engine.addAttachment(this._id, name, bytes, options.description);
+  }
+
+  /** Remove an embedded file. */
+  removeAttachment(attachment: number | Attachment): Promise<boolean> {
+    this._check();
+    return this._engine.removeAttachment(this._id, typeof attachment === 'number' ? attachment : attachment.index);
+  }
+
+  /**
+   * Replace the outline (bookmarks).
+   * @example await doc.setOutline([{ title: 'Intro', target: 0, children: [{ title: 'Web', target: 'https://…' }] }]);
+   */
+  setOutline(items: OutlineInput[]): Promise<void> {
+    this._check();
+    return this._engine.setOutline(this._id, items);
   }
 
   /** Document-level information: version, permissions, encryption, form type… */

@@ -389,6 +389,11 @@ export class AnnotationEngine extends TextEngine {
           if (input.image) {
             this.appendImage(docId, index, p.ptr, a, input.rect, input.image);
             skipAppearance = true;
+          } else {
+            const label = input.icon ?? 'Draft';
+            const color = toHex(parseColor(input.color ?? (/^(Approved|Final|Completed|Accepted)$/.test(label) ? '#2e7d32' : '#c62828')));
+            if (!input.color) this.setColor(a, COLOR.stroke, color);
+            skipAppearance = this.stampAppearance(docId, index, a, input.rect, label, color);
           }
           break;
         }
@@ -557,6 +562,11 @@ export class AnnotationEngine extends TextEngine {
 
   /** Overridden by the editing engine to draw filled rectangles into page content. */
   protected paintBoxes(_docId: number, _index: number, _rects: Rect[], _color: string): void {}
+
+  /** Overridden by the editing engine to draw a labelled stamp appearance. */
+  protected stampAppearance(_docId: number, _index: number, _annot: number, _rect: Rect, _label: string, _color: string): boolean {
+    return false;
+  }
 
   // ---------------------------------------------------------------- forms
 

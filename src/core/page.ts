@@ -1,6 +1,11 @@
 import type { AsyncEngine } from '../engine';
 import type { PDFDocument } from './document';
 import type {
+  AddTextOptions,
+  DrawOptions,
+  PageObject,
+  ReplaceTextResult,
+  StandardFont,
   Annotation,
   AnnotationInput,
   AnnotationPatch,
@@ -336,6 +341,104 @@ export class PDFPage {
   addFormField(input: { type: 'text' | 'checkbox'; name: string; rect: Rect; value?: string | boolean; fontSize?: number }): Promise<FormField> {
     this._check();
     return this.engine.addFormField(this.docId, this.index, input);
+  }
+
+  // ------------------------------------------------------------------ content editing
+
+  /** Content objects (text runs, paths, images…) in z-order. */
+  getObjects(): Promise<PageObject[]> {
+    this._check();
+    return this.engine.getObjects(this.docId, this.index);
+  }
+
+  /** Delete a content object by index (see {@link getObjects}). */
+  removeObject(objectIndex: number): Promise<void> {
+    this._check();
+    return this.engine.removeObject(this.docId, this.index, objectIndex);
+  }
+
+  /** Move a content object by (dx, dy) points. */
+  moveObject(objectIndex: number, dx: number, dy: number): Promise<void> {
+    this._check();
+    return this.engine.moveObject(this.docId, this.index, objectIndex, dx, dy);
+  }
+
+  /** Decode an image object to RGBA pixels. */
+  extractImage(objectIndex: number): Promise<RenderedImage> {
+    this._check();
+    return this.engine.extractImage(this.docId, this.index, objectIndex);
+  }
+
+  /** Decode every image on the page. */
+  async extractImages(): Promise<{ object: PageObject; image: RenderedImage }[]> {
+    const objects = (await this.getObjects()).filter((o) => o.type === 'image');
+    const out: { object: PageObject; image: RenderedImage }[] = [];
+    for (const object of objects) out.push({ object, image: await this.extractImage(object.index) });
+    return out;
+  }
+
+  /**
+   * Draw text into the page content. Multi-line strings are supported.
+   * Use `doc.loadFont(ttfBytes)` for non-Latin scripts.
+   * @example await page.addText('Hello', { x: 72, y: 72, fontSize: 24, color: 'navy' });
+   */
+  addText(text: string, options: AddTextOptions): Promise<number> {
+    this._check();
+    return this.engine.addText(this.docId, this.index, text, options);
+  }
+
+  /** Draw a PNG or JPEG image into `rect`. */
+  addImage(image: Uint8Array | ArrayBuffer, rect: Rect, options: { opacity?: number } = {}): Promise<number> {
+    this._check();
+    const bytes = image instanceof Uint8Array ? image : new Uint8Array(image);
+    return this.engine.addImage(this.docId, this.index, bytes, rect, options.opacity);
+  }
+
+  /** Draw a rectangle. */
+  drawRect(rect: Rect, options: DrawOptions = {}): Promise<number> {
+    this._check();
+    return this.engine.addRect(this.docId, this.index, rect, options);
+  }
+
+  /** Draw an ellipse inscribed in `rect`. */
+  drawEllipse(rect: Rect, options: DrawOptions = {}): Promise<number> {
+    this._check();
+    return this.engine.addEllipse(this.docId, this.index, rect, options);
+  }
+
+  /** Draw a polyline (or polygon when `close` is true). */
+  drawPath(points: Point[], options: DrawOptions & { close?: boolean } = {}): Promise<number> {
+    this._check();
+    return this.engine.addPath(this.docId, this.index, points, options.close ?? false, options);
+  }
+
+  /** Draw a straight line. */
+  drawLine(from: Point, to: Point, options: Omit<DrawOptions, 'fill'> = {}): Promise<number> {
+    return this.drawPath([from, to], { stroke: '#000000', ...options });
+  }
+
+  /** Add a diagonal text watermark centred on the page. */
+  addWatermark(
+    text: string,
+    options: { fontSize?: number; color?: ColorInput; opacity?: number; rotation?: number; font?: StandardFont | number } = {},
+  ): Promise<void> {
+    this._check();
+    return this.engine.addWatermark(this.docId, this.index, text, options);
+  }
+
+  /**
+   * Rewrite text. Each occurrence of `search` is removed glyph-precisely and `replacement`
+   * is drawn at the same baseline, size, angle and colour — in the original embedded font
+   * when it has the required glyphs, otherwise in `fallbackFont` (default Helvetica; pass a
+   * `doc.loadFont()` id for CJK). Surrounding text is not reflowed.
+   */
+  replaceText(
+    search: string,
+    replacement: string,
+    options: { matchCase?: boolean; wholeWord?: boolean; fallbackFont?: StandardFont | number } = {},
+  ): Promise<ReplaceTextResult> {
+    this._check();
+    return this.engine.replaceText(this.docId, this.index, search, replacement, options);
   }
 
   // ------------------------------------------------------------------ structure

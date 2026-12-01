@@ -418,3 +418,85 @@ export interface FormField {
   /** Where the field appears (one entry per widget). */
   widgets: { pageIndex: number; rect: Rect; annotationId: string }[];
 }
+
+// ---------------------------------------------------------------- editing
+
+export type PageObjectType = 'text' | 'path' | 'image' | 'shading' | 'form' | 'unknown';
+
+/** A content object on a page (text run, vector path, image…). `index` is its z-order position. */
+export interface PageObject {
+  index: number;
+  type: PageObjectType;
+  /** Bounding box in page space. */
+  bounds: Rect;
+  /** Text objects. */
+  text?: string;
+  fontName?: string;
+  fontSize?: number;
+  fillColor?: string;
+  strokeColor?: string;
+  /** Image objects: intrinsic pixel size. */
+  imageSize?: Size;
+}
+
+/** The 14 standard PDF fonts (always available, Latin-1 only). */
+export type StandardFont =
+  | 'Helvetica'
+  | 'Helvetica-Bold'
+  | 'Helvetica-Oblique'
+  | 'Helvetica-BoldOblique'
+  | 'Times-Roman'
+  | 'Times-Bold'
+  | 'Times-Italic'
+  | 'Times-BoldItalic'
+  | 'Courier'
+  | 'Courier-Bold'
+  | 'Courier-Oblique'
+  | 'Courier-BoldOblique'
+  | 'Symbol'
+  | 'ZapfDingbats';
+
+export interface AddTextOptions {
+  /** Position of the text's top-left corner in page space (first line). */
+  x: number;
+  y: number;
+  /** Font size in points. Default 12. */
+  fontSize?: number;
+  /** A standard font name, or the id returned by `doc.loadFont()` for custom TrueType/OpenType fonts (needed for CJK etc.). Default Helvetica. */
+  font?: StandardFont | number;
+  color?: ColorInput;
+  /** 0–1 */
+  opacity?: number;
+  /** Counter-clockwise rotation in degrees around (x, y). */
+  rotation?: number;
+  /** Line height multiplier for multi-line text. Default 1.2. */
+  lineHeight?: number;
+}
+
+export interface DrawOptions {
+  fill?: ColorInput | null;
+  stroke?: ColorInput | null;
+  strokeWidth?: number;
+  opacity?: number;
+}
+
+export interface ReplaceTextResult {
+  /** Number of occurrences replaced. */
+  replaced: number;
+  /** Occurrences found in the text layer that could not be rewritten (e.g. split across objects). */
+  skipped: number;
+}
+
+export interface Attachment {
+  index: number;
+  name: string;
+  size: number;
+  description?: string;
+}
+
+export interface OutlineInput {
+  title: string;
+  /** Destination page index or URL. */
+  target?: number | string;
+  children?: OutlineInput[];
+}
