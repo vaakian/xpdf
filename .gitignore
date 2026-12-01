@@ -10,3 +10,4 @@ demo/dist
 test-results/
 playwright-report/
 *.tgz
+scratch/

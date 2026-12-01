@@ -3,7 +3,7 @@
 Each milestone = feature + tests + docs section, committed & pushed to `main`.
 
 - [x] M0 — Repository scaffold
-- [ ] M1 — Core: engine bootstrap (Node + browser), open/close, metadata, pages, render, save
+- [x] M1 — Core: engine bootstrap (Node + browser), open/close, metadata, render, PNG, save, encryption, page ops (add/delete/move/rotate/import/merge/split/n-up)
 - [ ] M2 — Text: extraction, char/word/line geometry, selection, search, links
 - [ ] M3 — Annotations: read/create/update/delete (highlight, underline, strikeout, ink, square, circle, line, free text, note, stamp, link), forms
 - [ ] M4 — Editing: page ops (insert/delete/move/rotate/merge/split/import), page objects (text/image/path), text replace, redaction, outline, attachments, encryption
