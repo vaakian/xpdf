@@ -6,7 +6,6 @@ export default defineConfig({
   dts: true,
   sourcemap: true,
   clean: true,
-  shims: true,
   target: 'es2022',
   external: ['@embedpdf/pdfium'],
 });

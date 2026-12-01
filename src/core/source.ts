@@ -1,6 +1,9 @@
 /** Anything that can be opened as a PDF. */
 export type PDFSource = string | URL | ArrayBuffer | ArrayBufferView | Blob | Response;
 
+/** Import a Node built-in without letting bundlers try to resolve it. */
+const nodeImport = (name: string): Promise<any> => import(/* @vite-ignore */ /* webpackIgnore: true */ name);
+
 const isNode = typeof process !== 'undefined' && !!(process as any).versions?.node && typeof (globalThis as any).window === 'undefined';
 
 /** Read a PDF source into bytes. Strings are treated as URLs (or file paths in Node.js). */
@@ -12,8 +15,8 @@ export async function readSource(src: PDFSource): Promise<Uint8Array> {
   if (typeof Response !== 'undefined' && src instanceof Response) return new Uint8Array(await src.arrayBuffer());
   const s = String(src);
   if (isNode && !/^(https?|data|blob):/i.test(s)) {
-    const { readFile } = await import(/* @vite-ignore */ 'node:fs/promises');
-    const { fileURLToPath } = await import(/* @vite-ignore */ 'node:url');
+    const { readFile } = await nodeImport('node:fs/promises');
+    const { fileURLToPath } = await nodeImport('node:url');
     return new Uint8Array(await readFile(s.startsWith('file:') ? fileURLToPath(s) : s));
   }
   const res = await fetch(s);

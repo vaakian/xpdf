@@ -3,6 +3,9 @@ export { PDFDocument, PageSizes, type AddPageOptions, type ImportPagesOptions, t
 export { PDFPage } from './core/page';
 export { PDFError, type PDFErrorCode } from './core/errors';
 export { parseColor, toHex } from './core/color';
-export { PDFIUM_WASM_CDN_URL, type WasmOptions } from './engine/loader';
+export type { WasmOptions } from './engine/loader';
+/** URL of the PDFium wasm binary on jsDelivr that matches the bundled glue code. */
+export const PDFIUM_WASM_CDN_URL = 'https://cdn.jsdelivr.net/npm/@embedpdf/pdfium@2.15.1/dist/pdfium.wasm';
 export type { PDFSource } from './core/source';
 export type * from './core/types';
+export { PDFViewer, VIEWER_CSS, type ViewerOptions, type ViewerEvents, type ViewerTool, type ToolStyle, type ZoomMode } from './viewer';

@@ -1,7 +1,7 @@
 {
   "name": "xpdfjs",
   "version": "0.1.0",
-  "description": "Consumer-grade TypeScript PDF toolkit powered by PDFium WebAssembly: render, select text, search, annotate, edit, redact, fill forms and save — in the browser and Node.js.",
+  "description": "Consumer-grade TypeScript PDF toolkit powered by PDFium WebAssembly: render, select text, search, annotate, edit, redact, fill forms and save \u2014 in the browser and Node.js.",
   "keywords": [
     "pdf",
     "pdfium",
@@ -34,7 +34,11 @@
         "default": "./dist/index.cjs"
       }
     },
-    "./worker": { "types": "./dist/worker.d.ts", "import": "./dist/worker.js", "default": "./dist/worker.js" },
+    "./worker": {
+      "types": "./dist/worker.d.ts",
+      "import": "./dist/worker.js",
+      "default": "./dist/worker.js"
+    },
     "./package.json": "./package.json"
   },
   "files": [
@@ -51,7 +55,10 @@
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "demo": "npm run build && npm --prefix demo install && npm --prefix demo run dev",
+    "demo:build": "npm run build && npm --prefix demo install && npm --prefix demo run build",
+    "e2e": "node scripts/e2e.mjs"
   },
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1"

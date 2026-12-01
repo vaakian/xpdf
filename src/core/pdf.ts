@@ -1,5 +1,5 @@
-import { asyncEngine, PdfiumEngine, type AsyncEngine } from '../engine';
-import { loadPdfium, type WasmOptions } from '../engine/loader';
+import type { AsyncEngine } from '../engine';
+import type { WasmOptions } from '../engine/loader';
 import { PDFDocument } from './document';
 import { readSource, type PDFSource } from './source';
 import { createWorkerEngine } from '../worker/client';
@@ -13,7 +13,10 @@ let initOptions: InitOptions = {};
 /** @internal */
 export function getEngine(): Promise<AsyncEngine> {
   if (!enginePromise) {
-    enginePromise = loadPdfium(initOptions).then((m) => asyncEngine(new PdfiumEngine(m)));
+    // Loaded lazily so apps using the worker backend never pull PDFium into the main bundle.
+    enginePromise = Promise.all([import('../engine'), import('../engine/loader')]).then(async ([e, l]) =>
+      e.asyncEngine(new e.PdfiumEngine(await l.loadPdfium(initOptions))),
+    );
     enginePromise.catch(() => (enginePromise = null));
   }
   return enginePromise;

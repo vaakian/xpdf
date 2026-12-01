@@ -13,12 +13,15 @@ export interface WasmOptions {
 /** URL of the PDFium wasm binary that matches the bundled `@embedpdf/pdfium` version. */
 export const PDFIUM_WASM_CDN_URL: string = DEFAULT_PDFIUM_WASM_URL;
 
+/** Import a Node built-in without letting bundlers try to resolve it. */
+const nodeImport = (name: string): Promise<any> => import(/* @vite-ignore */ /* webpackIgnore: true */ name);
+
 const isNode =
   typeof process !== 'undefined' && !!(process as any).versions?.node && typeof (globalThis as any).window === 'undefined';
 
 async function loadNodeWasm(): Promise<Uint8Array> {
-  const { createRequire } = await import(/* @vite-ignore */ 'node:module');
-  const { readFile } = await import(/* @vite-ignore */ 'node:fs/promises');
+  const { createRequire } = await nodeImport('node:module');
+  const { readFile } = await nodeImport('node:fs/promises');
   const base = typeof __filename !== 'undefined' ? __filename : import.meta.url;
   const require = createRequire(base);
   const path = require.resolve('@embedpdf/pdfium/pdfium.wasm');
@@ -28,8 +31,8 @@ async function loadNodeWasm(): Promise<Uint8Array> {
 async function fetchBinary(url: string | URL): Promise<ArrayBuffer> {
   const u = String(url);
   if (isNode && (u.startsWith('file:') || u.startsWith('/') || /^[A-Za-z]:\\/.test(u))) {
-    const { readFile } = await import(/* @vite-ignore */ 'node:fs/promises');
-    const { fileURLToPath } = await import(/* @vite-ignore */ 'node:url');
+    const { readFile } = await nodeImport('node:fs/promises');
+    const { fileURLToPath } = await nodeImport('node:url');
     const buf = await readFile(u.startsWith('file:') ? fileURLToPath(u) : u);
     return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
   }
