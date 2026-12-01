@@ -8,9 +8,16 @@ render. In apps, move it to a worker with one line. The API stays the same.
 import PdfWorker from 'xpdfjs/worker?worker';
 await PDF.useWorker(new PdfWorker());
 
-// webpack 5, Parcel, esbuild, Rspack…
+// Other bundlers: the standard module-worker pattern
 await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type: 'module' }));
 ```
+
+::: tip Tested setups
+The worker build is tested end-to-end with **Vite** (see `demo/`). Other bundlers that
+support `new Worker(new URL(…, import.meta.url))` should work but are not tested yet.
+If yours cannot resolve the bare specifier, copy `node_modules/xpdfjs/dist/worker.js`
+into your static assets and point `new Worker()` at it.
+:::
 
 Call it once, before `PDF.open`. Pixel buffers and PDF bytes come back as
 transferred `ArrayBuffer`s, so there are no extra copies.

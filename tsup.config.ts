@@ -8,4 +8,8 @@ export default defineConfig({
   clean: true,
   target: 'es2022',
   external: ['@embedpdf/pdfium'],
+  esbuildOptions(options, ctx) {
+    // loader.ts uses __filename in CJS and import.meta.url in ESM; silence the CJS-only warning.
+    if (ctx.format === 'cjs') options.logOverride = { 'empty-import-meta': 'silent' };
+  },
 });

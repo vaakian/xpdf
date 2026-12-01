@@ -156,3 +156,35 @@ describe('forms', () => {
     await re.close();
   });
 });
+
+describe('third-party AcroForms (pdf.js corpus)', () => {
+  const P = 'formulier1[0].#subform[0].';
+  it('fills combo and list boxes', async () => {
+    const doc = await PDF.open(fixture('annotation-choice-widget.pdf'));
+    const before = await doc.getFormFields();
+    expect(before.map((f) => f.type)).toEqual(['combobox', 'combobox', 'listbox', 'listbox', 'listbox']);
+    expect(before[0].options!.find((o) => o.selected)!.label).toBe('Dolor');
+    await doc.fillForm({ [P + 'Vervolgkeuzelijst1[0]']: 'Amet', [P + 'Keuzelijst1[0]']: 'Elit' });
+    const re = await reopen(doc);
+    const f = await re.getFormFields();
+    expect(f[0].value).toBe('Amet');
+    expect(f[2].value).toBe('Elit');
+    await expect(re.setFormField(P + 'Vervolgkeuzelijst1[0]', 'Nope')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+    await re.close();
+  });
+
+  it('toggles checkboxes and selects radio buttons', async () => {
+    const doc = await PDF.open(fixture('annotation-button-widget.pdf'));
+    const radios = (await doc.getFormFields()).filter((f) => f.type === 'radio');
+    expect(radios[1].widgets.map((w) => w.exportValue)).toEqual(['1', '2']);
+    await doc.fillForm({ [P + 'Selectievakje1[0]']: true, [P + 'Selectievakje3[0]']: false, [radios[1].name]: '1' });
+    await expect(doc.setFormField(radios[2].name, '1')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' }); // read-only
+    const re = await reopen(doc);
+    const f = await re.getFormFields();
+    const by = (n: string) => f.find((x) => x.name === P + n)!;
+    expect(by('Selectievakje1[0]').checked).toBe(true);
+    expect(by('Selectievakje3[0]').checked).toBe(false);
+    expect(by('LijstKeuzerondje[1]').value).toBe('1');
+    await re.close();
+  });
+});

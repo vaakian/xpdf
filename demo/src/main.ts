@@ -4,8 +4,11 @@ import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
-// Run PDFium in a Web Worker so the UI never blocks.
-await PDF.useWorker(new PdfWorker(), { wasmUrl: new URL(wasmUrl, location.href).href });
+// Run PDFium in a Web Worker so the UI never blocks (self-hosted wasm).
+// `?engine=main` uses the zero-config default instead: main thread + wasm from the CDN.
+if (new URLSearchParams(location.search).get('engine') !== 'main') {
+  await PDF.useWorker(new PdfWorker(), { wasmUrl: new URL(wasmUrl, location.href).href });
+}
 
 const viewer = new PDFViewer($('#viewer'), { zoom: 'fit-width', author: 'Demo user' });
 (window as any).viewer = viewer;

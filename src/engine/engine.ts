@@ -261,6 +261,7 @@ export class EngineCore {
       pageCount: this.pageCount(d),
       version,
       isEncrypted: this.m.EPDF_IsEncrypted(d.ptr),
+      securityHandlerRevision: this.m.FPDF_GetSecurityHandlerRevision(d.ptr),
       permissions,
       formType,
       isTagged: this.m.FPDFCatalog_IsTagged(d.ptr),

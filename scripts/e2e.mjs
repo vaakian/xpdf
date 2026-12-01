@@ -83,6 +83,56 @@ const saved = await page.evaluate(async () => {
   return { size: bytes.length, annots: n };
 });
 await page.screenshot({ path: `${out}/e2e-3-zoomed.png` });
-console.log(JSON.stringify({ hits, selected: sel, saved, errors }, null, 2));
+// ---------------------------------------------------------------- phase 2: zero-config main-thread engine (CDN wasm) + editing UI
+const p2 = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+p2.on('pageerror', (e) => errors.push(String(e)));
+p2.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+p2.on('dialog', (d) => d.accept());
+await p2.goto(url + '?engine=main');
+await p2.waitForSelector('.xpdf-page canvas.xpdf-canvas', { timeout: 30000 });
+const wasmFromCdn = await p2.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.includes('cdn.jsdelivr.net') && r.name.endsWith('pdfium.wasm')));
+
+// rotate + delete via Edit tab
+await p2.click('.tabs button[data-tab=edit]');
+await p2.click('#rotate');
+await until(p2, () => window.doc.getPage(0).rotation === 90);
+const rotatedDims = await p2.evaluate(() => {
+  const el = document.querySelector('.xpdf-page');
+  return el.offsetWidth > el.offsetHeight;
+});
+await p2.click('#delete');
+await until(p2, () => window.doc.pageCount === 13 && document.querySelectorAll('.xpdf-page').length === 13);
+
+// redact tool on the (new) first page
+await p2.evaluate(() => window.viewer.goToPage(0));
+await p2.waitForTimeout(300);
+const box2 = await p2.locator('.xpdf-page').first().boundingBox();
+const z2 = await p2.evaluate(() => window.viewer.zoom);
+const word = await p2.evaluate(async () => {
+  const l = await window.doc.getPage(0).getTextLayout();
+  return l.lines.flatMap((x) => x.words).find((w) => w.text.length > 6).rect;
+});
+const wordText = (await p2.evaluate(async (r) => window.doc.getPage(0).getTextInRect(r), word)).trim();
+const countOf = (t) => window.doc.getPage(0).getText().then((s) => s.split(t).length - 1);
+const before = await p2.evaluate(countOf, wordText);
+await p2.click('button[data-tool=redact]');
+const wy = box2.y + (word.y + word.height / 2) * z2;
+await p2.mouse.move(box2.x + (word.x + 0.5) * z2, wy);
+await p2.mouse.down();
+await p2.mouse.move(box2.x + (word.x + word.width - 0.5) * z2, wy, { steps: 4 });
+await p2.mouse.up();
+await until(p2, ([t, n]) => window.doc.getPage(0).getText().then((s) => s.split(t).length - 1 < n), [wordText, before]);
+
+// create a shape, select it with the select tool, delete with the keyboard
+const shape = await p2.evaluate(async () => (await window.doc.getPage(0).addShape('square', { x: 100, y: 100, width: 80, height: 40 })).id);
+await p2.evaluate(() => window.viewer.refresh(0));
+await p2.click('button[data-tool=select]');
+await p2.mouse.click(box2.x + 140 * z2, box2.y + 100 * z2 + 1);
+await until(p2, (id) => window.viewer.selectedAnnotation?.id === id, shape);
+await p2.keyboard.press('Delete');
+await until(p2, (id) => window.doc.getPage(0).getAnnotations().then((l) => !l.some((a) => a.id === id)), shape);
+await p2.screenshot({ path: `${out}/e2e-4-main-thread-edits.png` });
+
+console.log(JSON.stringify({ hits, selected: sel, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
 await browser.close();
-if (errors.length || !sel.startsWith('Trace-based') || saved.annots < 3) process.exit(1);
+if (errors.length || !sel.startsWith('Trace-based') || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);

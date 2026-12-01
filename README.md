@@ -21,8 +21,10 @@ Render · select · search · annotate · fill forms · redact · rewrite · mer
 
 ## Install
 
+> **Not on npm yet.** Until the first release, install from GitHub (the package builds itself on install):
+
 ```bash
-npm i xpdfjs
+npm i github:vaakian/xpdf      # later: npm i xpdfjs
 ```
 
 ## 30-second tour
@@ -50,7 +52,7 @@ await page.addStamp({ x: 400, y: 700, width: 150, height: 50 }, 'Approved');
 
 // edit
 await page.replaceText('2023', '2024');
-await page.addText('Reviewed ✔', { x: 72, y: 40, fontSize: 14, color: 'green' });
+await page.addText('Reviewed', { x: 72, y: 40, fontSize: 14, color: 'green' }); // non-Latin text: doc.loadFont(ttf)
 await page.redact('ACME Corp');                         // permanently removes the content
 await doc.addWatermark('CONFIDENTIAL');
 
@@ -89,7 +91,7 @@ The viewer virtualizes rendering and builds a transparent text layer, so native 
 import PdfWorker from 'xpdfjs/worker?worker';
 await PDF.useWorker(new PdfWorker());
 
-// webpack 5 / others
+// other bundlers (standard module-worker pattern; verified with Vite only so far)
 await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type: 'module' }));
 ```
 

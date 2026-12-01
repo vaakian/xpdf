@@ -3,7 +3,7 @@
 ## Install
 
 ```bash
-npm i xpdfjs
+npm i github:vaakian/xpdf   # not published to npm yet; later: npm i xpdfjs
 ```
 
 xpdfjs ships ESM and CommonJS builds plus TypeScript declarations. The PDFium

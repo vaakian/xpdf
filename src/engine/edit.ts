@@ -45,6 +45,7 @@ export class EditEngine extends AnnotationEngine {
   private nextFont = 1;
 
   protected override beforeClose(d: DocCtx): void {
+    for (const key of [...this.glyphCache.keys()]) if (key.startsWith(`${d.id}:`)) this.glyphCache.delete(key);
     const fonts = this.fonts.get(d.id);
     if (fonts) {
       for (const f of fonts.values()) {
@@ -372,7 +373,7 @@ export class EditEngine extends AnnotationEngine {
   // ---------------------------------------------------------------- text replacement
 
   /** Cache: font handle -> char -> renderable? */
-  private glyphCache = new Map<number, Map<string, boolean>>();
+  private glyphCache = new Map<string, Map<string, boolean>>();
 
   private objWidth(obj: number): number {
     return this.mem.scratch(16, (q) => (this.m.FPDFPageObj_GetBounds(obj, q, q + 4, q + 8, q + 12), this.mem.getF32(q + 8) - this.mem.getF32(q)));
@@ -382,8 +383,9 @@ export class EditEngine extends AnnotationEngine {
   private fontCanRender(docId: number, index: number, font: number, text: string): boolean {
     const d = this.doc(docId);
     const p = this.page(docId, index);
-    let cache = this.glyphCache.get(font);
-    if (!cache) this.glyphCache.set(font, (cache = new Map()));
+    const key = `${docId}:${font}`;
+    let cache = this.glyphCache.get(key);
+    if (!cache) this.glyphCache.set(key, (cache = new Map()));
     const make = (str: string) => {
       const obj = this.m.FPDFPageObj_CreateTextObj(d.ptr, font, 20);
       this.mem.withWString(str, (s) => this.m.FPDFText_SetText(obj, s));

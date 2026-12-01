@@ -51,7 +51,7 @@ export interface ViewerOptions {
 }
 
 export interface ViewerEvents {
-  /** Document loaded and first layout done. */
+  /** Document loaded (or re-laid out after `reload()`). */
   load: { document: PDFDocument };
   /** The page most visible in the viewport changed. */
   pagechange: { pageIndex: number };
@@ -204,6 +204,7 @@ export class PDFViewer {
   /** Rebuild all page views (call after adding / removing / moving pages). */
   reload(): void {
     this.layout();
+    if (this._doc) this.emit('load', { document: this._doc });
   }
 
   private layout(): void {
@@ -362,8 +363,12 @@ export class PDFViewer {
     const y0 = v.el.offsetTop;
     if (y0 + v.el.offsetHeight < c.scrollTop - over || y0 > c.scrollTop + c.clientHeight + over) return;
     const zoom = this._zoom;
-    const dpr = Math.min(this.options.maxPixelRatio, globalThis.devicePixelRatio || 1);
-    const img = await v.page.render({ scale: zoom * dpr });
+    let scale = zoom * Math.min(this.options.maxPixelRatio, globalThis.devicePixelRatio || 1);
+    // Keep each canvas under ~16 megapixels (browser limits & memory); CSS scales it up.
+    const MAX_PIXELS = 16_777_216;
+    const pixels = v.page.width * v.page.height * scale * scale;
+    if (pixels > MAX_PIXELS) scale *= Math.sqrt(MAX_PIXELS / pixels);
+    const img = await v.page.render({ scale });
     if (token !== v.renderToken || zoom !== this._zoom) return;
     const canvas = this.container.ownerDocument.createElement('canvas');
     canvas.className = 'xpdf-canvas';
@@ -422,6 +427,7 @@ export class PDFViewer {
       this.place(a, link.rect, zoom);
       const t = link.target;
       if (t.type === 'url') {
+        if (!/^(https?:|mailto:)/i.test(t.url)) continue; // never expose javascript:/file: etc.
         a.href = t.url;
         a.title = t.url;
         a.addEventListener('click', (e) => {

@@ -621,7 +621,11 @@ export class AnnotationEngine extends TextEngine {
               field.exportValue = this.mem.readWideString((b, l) => this.m.FPDFAnnot_GetFormFieldExportValue(fh, a, b, l));
             } else field.checked ??= false;
           }
-          field.widgets.push({ pageIndex: pi, rect: info.rect, annotationId: info.id });
+          const widget: FormField['widgets'][number] = { pageIndex: pi, rect: info.rect, annotationId: info.id };
+          if (type === 'checkbox' || type === 'radio') {
+            widget.exportValue = this.mem.readWideString((b, l) => this.m.FPDFAnnot_GetFormFieldExportValue(fh, a, b, l)) || undefined;
+          }
+          field.widgets.push(widget);
         } finally {
           this.m.FPDFPage_CloseAnnot(a);
         }

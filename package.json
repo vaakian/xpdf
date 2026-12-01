@@ -60,13 +60,17 @@
     "demo:build": "npm run build && npm --prefix demo install && npm --prefix demo run build",
     "e2e": "node scripts/e2e.mjs",
     "docs:dev": "vitepress dev docs",
-    "docs:build": "vitepress build docs"
+    "docs:build": "vitepress build docs",
+    "prepare": "tsup",
+    "check:consumer": "bash scripts/consumer-check.sh"
   },
   "dependencies": {
-    "@embedpdf/pdfium": "2.15.1"
+    "@embedpdf/pdfium": "2.15.1",
+    "@types/emscripten": "^1.39.13"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
+    "playwright": "^1.49.1",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
     "vitepress": "^1.6.4",

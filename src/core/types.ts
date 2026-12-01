@@ -82,6 +82,8 @@ export interface DocumentInfo {
   /** PDF version * 10, e.g. 17 for PDF 1.7. `0` if unknown. */
   version: number;
   isEncrypted: boolean;
+  /** Standard security handler revision (`-1` if unencrypted; `6` = AES-256). */
+  securityHandlerRevision: number;
   permissions: Permissions;
   /** `none`, `acroform`, `xfa-full` or `xfa-foreground`. */
   formType: 'none' | 'acroform' | 'xfa-full' | 'xfa-foreground';
@@ -415,8 +417,8 @@ export interface FormField {
   password?: boolean;
   /** Export value of a checkbox/radio widget ("on" state name). */
   exportValue?: string;
-  /** Where the field appears (one entry per widget). */
-  widgets: { pageIndex: number; rect: Rect; annotationId: string }[];
+  /** Where the field appears (one entry per widget). Checkbox/radio widgets carry their export ("on") value. */
+  widgets: { pageIndex: number; rect: Rect; annotationId: string; exportValue?: string }[];
 }
 
 // ---------------------------------------------------------------- editing

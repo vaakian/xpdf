@@ -82,6 +82,7 @@ describe('core', () => {
     const re = await PDF.open(bytes, { password: 'user' });
     const info = await re.getInfo();
     expect(info.isEncrypted).toBe(true);
+    expect(info.securityHandlerRevision).toBe(6); // AES-256 (PDF 2.0 / ISO 32000-2)
     expect(info.permissions.copy).toBe(false);
     expect(info.permissions.print).toBe(true);
     expect(await re.unlock('owner')).toBe(true);
@@ -91,4 +92,20 @@ describe('core', () => {
     expect((await again.getInfo()).isEncrypted).toBe(false);
     await again.close();
   });
+
+  it('saves incrementally (original bytes preserved) and with a given version', async () => {
+    const original = fixture('tracemonkey.pdf');
+    const doc = await PDF.open(original);
+    await doc.setMetadata({ title: 'incremental' });
+    const inc = await doc.save({ incremental: true });
+    expect(inc.length).toBeGreaterThan(original.length);
+    expect(Buffer.from(inc.subarray(0, original.length)).equals(Buffer.from(original))).toBe(true);
+    const v = await doc.save({ version: 17 });
+    expect(new TextDecoder().decode(v.subarray(0, 8))).toBe('%PDF-1.7');
+    await doc.close();
+    const re = await PDF.open(inc);
+    expect((await re.getMetadata()).title).toBe('incremental');
+    await re.close();
+  });
 });
+
