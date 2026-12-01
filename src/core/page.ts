@@ -1,6 +1,20 @@
 import type { AsyncEngine } from '../engine';
 import type { PDFDocument } from './document';
-import type { PageBoxName, PageInfo, PdfBox, Point, RenderOptions, RenderedImage, Rotation } from './types';
+import type {
+  PageBoxName,
+  PageInfo,
+  PageLink,
+  PdfBox,
+  Point,
+  Rect,
+  RenderOptions,
+  RenderedImage,
+  Rotation,
+  SearchMatch,
+  SearchOptions,
+  TextLayout,
+  TextRange,
+} from './types';
 
 /**
  * A page of a {@link PDFDocument}. Page objects are stable: they keep pointing
@@ -105,6 +119,56 @@ export class PDFPage {
   async toBlob(options: RenderOptions = {}): Promise<Blob> {
     const png = await this.toPNG(options);
     return new Blob([png as BlobPart], { type: 'image/png' });
+  }
+
+  // ------------------------------------------------------------------ text
+
+  /** Plain text of the page. */
+  getText(): Promise<string> {
+    this._check();
+    return this.engine.getPageText(this.docId, this.index);
+  }
+
+  /** Characters, words and lines with their rectangles — the building block for a selectable text layer. */
+  getTextLayout(): Promise<TextLayout> {
+    this._check();
+    return this.engine.getTextLayout(this.docId, this.index);
+  }
+
+  /** Index of the character at (or near) a page-space point, or `-1`. */
+  getCharIndexAt(point: Point, tolerance = 4): Promise<number> {
+    this._check();
+    return this.engine.getCharIndexAt(this.docId, this.index, point.x, point.y, tolerance);
+  }
+
+  /** Text and highlight rects of a character range. */
+  getTextRange(start: number, length: number): Promise<TextRange> {
+    this._check();
+    return this.engine.getTextRange(this.docId, this.index, start, length);
+  }
+
+  /** Select text between two page-space points (e.g. mouse-down and mouse-up positions). */
+  getSelection(from: Point, to: Point): Promise<TextRange | null> {
+    this._check();
+    return this.engine.getSelection(this.docId, this.index, from, to);
+  }
+
+  /** Text contained in a page-space rectangle (marquee selection). */
+  getTextInRect(rect: Rect): Promise<string> {
+    this._check();
+    return this.engine.getTextInRect(this.docId, this.index, rect);
+  }
+
+  /** Find all occurrences of `query` on this page. */
+  search(query: string, options: SearchOptions = {}): Promise<SearchMatch[]> {
+    this._check();
+    return this.engine.searchPage(this.docId, this.index, query, options);
+  }
+
+  /** Hyperlinks: link annotations plus URLs detected in the text. */
+  getLinks(): Promise<PageLink[]> {
+    this._check();
+    return this.engine.getLinks(this.docId, this.index);
   }
 
   // ------------------------------------------------------------------ structure

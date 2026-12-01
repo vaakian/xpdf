@@ -170,3 +170,89 @@ export interface EncryptOptions {
 export interface OpenOptions {
   password?: string;
 }
+
+// ---------------------------------------------------------------- text
+
+export interface TextChar {
+  /** The character (may be 2 UTF-16 units for astral code points). */
+  text: string;
+  /** Loose bounding box (full line height) in page space. */
+  rect: Rect;
+  fontSize: number;
+  /** Rotation of the glyph in degrees (clockwise). */
+  angle: number;
+  /** `true` for characters PDFium synthesised (spaces / line breaks inferred from layout). */
+  generated: boolean;
+}
+
+export interface TextWord {
+  text: string;
+  /** Index of the first character. */
+  start: number;
+  /** Index after the last character. */
+  end: number;
+  rect: Rect;
+}
+
+export interface TextLine {
+  text: string;
+  start: number;
+  end: number;
+  rect: Rect;
+  fontSize: number;
+  words: TextWord[];
+}
+
+/** Full text geometry of a page — everything needed to build a selectable text layer. */
+export interface TextLayout {
+  /** Page text; `chars[i]` corresponds to code point `i` (iterate with `[...text]`). */
+  text: string;
+  chars: TextChar[];
+  lines: TextLine[];
+}
+
+/** A contiguous character range with highlight rectangles (one per line fragment). */
+export interface TextRange {
+  pageIndex: number;
+  /** Index of the first character. */
+  start: number;
+  /** Number of characters. */
+  length: number;
+  text: string;
+  rects: Rect[];
+}
+
+export interface SearchOptions {
+  matchCase?: boolean;
+  wholeWord?: boolean;
+  /** Characters of surrounding context to include in each match (default 30). */
+  contextLength?: number;
+  /** Stop after this many matches. */
+  limit?: number;
+}
+
+export interface SearchMatch extends TextRange {
+  /** Text before / after the match, for result lists. */
+  context: { before: string; after: string };
+}
+
+// ---------------------------------------------------------------- navigation
+
+export type LinkTarget =
+  | { type: 'url'; url: string }
+  | { type: 'page'; pageIndex: number; x?: number; y?: number; zoom?: number }
+  | { type: 'file'; path: string }
+  | { type: 'unknown' };
+
+export interface PageLink {
+  rect: Rect;
+  target: LinkTarget;
+  /** `annotation` = a /Link annotation; `text` = a URL detected in the page text. */
+  source: 'annotation' | 'text';
+}
+
+export interface OutlineItem {
+  title: string;
+  target: LinkTarget | null;
+  children: OutlineItem[];
+}

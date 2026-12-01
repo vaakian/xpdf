@@ -128,6 +128,16 @@ export class Memory {
     });
   }
 
+  /** Like readWideString, but the callback's length argument counts UTF-16 units (e.g. FPDFLink_GetURL). */
+  readUtf16Fn(fn: (buf: number, units: number) => number): string {
+    const units = fn(0, 0);
+    if (!units || units <= 1) return '';
+    return this.scratch(units * 2, (ptr) => {
+      const w = fn(ptr, units);
+      return this.readUtf16(ptr, Math.max(0, w) * 2);
+    });
+  }
+
   readByteString(fn: (buf: number, len: number) => number): string {
     const len = fn(0, 0);
     if (!len || len <= 1) return '';

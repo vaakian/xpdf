@@ -1,7 +1,7 @@
 import type { AsyncEngine } from '../engine';
 import { PDFError } from './errors';
 import { PDFPage } from './page';
-import type { DocumentInfo, Metadata, PageInfo, Rotation, SaveOptions } from './types';
+import type { DocumentInfo, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
 
 export type PageRef = PDFPage | number;
 
@@ -211,6 +211,49 @@ export class PDFDocument {
       const page = typeof p === 'number' ? this.getPage(p) : p;
       await page.rotate(degrees);
     }
+  }
+
+  // ------------------------------------------------------------------ text & navigation
+
+  /** Plain text of the whole document; pages are separated by `separator` (default form feed + newline). */
+  async getText(separator = '\n\f\n'): Promise<string> {
+    this._check();
+    const parts: string[] = [];
+    for (const p of this._pages) parts.push(await p.getText());
+    return parts.join(separator);
+  }
+
+  /**
+   * Search the whole document.
+   * @example const hits = await doc.search('pdfium', { matchCase: false });
+   */
+  async search(query: string, options: SearchOptions = {}): Promise<SearchMatch[]> {
+    const out: SearchMatch[] = [];
+    for await (const m of this.searchIter(query, options)) out.push(m);
+    return out;
+  }
+
+  /** Incremental search: yields matches page by page (good for big documents and cancellable UIs). */
+  async *searchIter(query: string, options: SearchOptions & { startPage?: number } = {}): AsyncGenerator<SearchMatch> {
+    this._check();
+    const limit = options.limit ?? Infinity;
+    let found = 0;
+    const n = this._pages.length;
+    const first = options.startPage ?? 0;
+    for (let k = 0; k < n && found < limit; k++) {
+      const page = this._pages[(first + k) % n];
+      const matches = await page.search(query, { ...options, limit: limit - found });
+      for (const m of matches) {
+        found++;
+        yield m;
+      }
+    }
+  }
+
+  /** The document outline (bookmarks / table of contents). */
+  getOutline(): Promise<OutlineItem[]> {
+    this._check();
+    return this._engine.getOutline(this._id);
   }
 
   /** Document-level information: version, permissions, encryption, form type… */

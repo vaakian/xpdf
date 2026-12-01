@@ -1,7 +1,7 @@
-import { PagesEngine } from './pages';
+import { TextEngine } from './text';
 
 /** The full synchronous engine. Feature modules extend the chain. */
-export class PdfiumEngine extends PagesEngine {}
+export class PdfiumEngine extends TextEngine {}
 
 type Fn = (...args: any[]) => any;
 type MethodKeys<T> = { [K in keyof T]: T[K] extends Fn ? K : never }[keyof T];
