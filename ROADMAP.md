@@ -9,5 +9,5 @@ Each milestone = feature + tests + docs section, committed & pushed to `main`.
 - [x] M4 — Editing: page ops (insert/delete/move/rotate/merge/split/import), page objects (text/image/path), text replace, redaction, outline, attachments, encryption
 - [x] M5 — Worker backend: same API off the main thread
 - [x] M6 — Viewer (`PDFViewer`): virtualized pages, text-layer selection, search highlight, annotation tools
-- [ ] M7 — Docs site (VitePress) + SPEC + demo app
+- [x] M7 — Docs site (VitePress) + SPEC + demo app
 - [ ] M8 — CI (typecheck/test/build) + GitHub Pages

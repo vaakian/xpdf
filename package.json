@@ -58,7 +58,9 @@
     "test:watch": "vitest",
     "demo": "npm run build && npm --prefix demo install && npm --prefix demo run dev",
     "demo:build": "npm run build && npm --prefix demo install && npm --prefix demo run build",
-    "e2e": "node scripts/e2e.mjs"
+    "e2e": "node scripts/e2e.mjs",
+    "docs:dev": "vitepress dev docs",
+    "docs:build": "vitepress build docs"
   },
   "dependencies": {
     "@embedpdf/pdfium": "2.15.1"
@@ -67,6 +69,7 @@
     "@types/node": "^22.20.7",
     "tsup": "^8.5.1",
     "typescript": "^5.9.3",
+    "vitepress": "^1.6.4",
     "vitest": "^3.2.7"
   }
 }

@@ -304,7 +304,11 @@ export class PDFDocument {
   }
 
   /** Replace text on every page. */
-  async replaceText(search: string, replacement: string, options: { matchCase?: boolean; fallbackFont?: StandardFont | number } = {}): Promise<ReplaceTextResult> {
+  async replaceText(
+    search: string,
+    replacement: string,
+    options: { matchCase?: boolean; wholeWord?: boolean; fallbackFont?: StandardFont | number } = {},
+  ): Promise<ReplaceTextResult> {
     const total: ReplaceTextResult = { replaced: 0, skipped: 0 };
     for (const p of this._pages) {
       const r = await p.replaceText(search, replacement, options);
