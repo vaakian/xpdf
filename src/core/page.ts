@@ -1,6 +1,13 @@
 import type { AsyncEngine } from '../engine';
 import type { PDFDocument } from './document';
 import type {
+  Annotation,
+  AnnotationInput,
+  AnnotationPatch,
+  ColorInput,
+  FormField,
+  NoteIcon,
+  StampName,
   PageBoxName,
   PageInfo,
   PageLink,
@@ -169,6 +176,166 @@ export class PDFPage {
   getLinks(): Promise<PageLink[]> {
     this._check();
     return this.engine.getLinks(this.docId, this.index);
+  }
+
+  // ------------------------------------------------------------------ annotations
+
+  /** All annotations on this page (including links and form widgets). */
+  getAnnotations(): Promise<Annotation[]> {
+    this._check();
+    return this.engine.getAnnotations(this.docId, this.index);
+  }
+
+  /** Read one annotation by id. */
+  getAnnotation(id: string): Promise<Annotation> {
+    this._check();
+    return this.engine.getAnnotation(this.docId, this.index, id);
+  }
+
+  /** Create any kind of annotation. Returns it as stored in the document. */
+  addAnnotation(input: AnnotationInput): Promise<Annotation> {
+    this._check();
+    return this.engine.addAnnotation(this.docId, this.index, input);
+  }
+
+  /** Change properties of an existing annotation. */
+  updateAnnotation(id: string, patch: AnnotationPatch): Promise<Annotation> {
+    this._check();
+    return this.engine.updateAnnotation(this.docId, this.index, id, patch);
+  }
+
+  /** Delete an annotation. Resolves to `false` if it did not exist. */
+  removeAnnotation(id: string | Annotation): Promise<boolean> {
+    this._check();
+    return this.engine.removeAnnotation(this.docId, this.index, typeof id === 'string' ? id : id.id);
+  }
+
+  /**
+   * Highlight text. Accepts a search query (all matches on the page are highlighted),
+   * a {@link TextRange}/{@link SearchMatch}, or raw rects.
+   * @example await page.highlight('important', { color: 'yellow' });
+   */
+  async highlight(
+    what: string | { rects: Rect[] } | Rect[],
+    options: { color?: ColorInput; opacity?: number; contents?: string; author?: string; style?: 'highlight' | 'underline' | 'strikeout' | 'squiggly' } = {},
+  ): Promise<Annotation[]> {
+    const groups = await this._rectGroups(what);
+    const out: Annotation[] = [];
+    for (const rects of groups) {
+      out.push(await this.addAnnotation({ type: options.style ?? 'highlight', rects, color: options.color, opacity: options.opacity, contents: options.contents, author: options.author }));
+    }
+    return out;
+  }
+
+  /** Underline text (query, range or rects). */
+  underline(what: string | { rects: Rect[] } | Rect[], options: { color?: ColorInput; contents?: string } = {}): Promise<Annotation[]> {
+    return this.highlight(what, { ...options, style: 'underline' });
+  }
+
+  /** Strike out text (query, range or rects). */
+  strikeout(what: string | { rects: Rect[] } | Rect[], options: { color?: ColorInput; contents?: string } = {}): Promise<Annotation[]> {
+    return this.highlight(what, { ...options, style: 'strikeout' });
+  }
+
+  /** @internal */
+  async _rectGroups(what: string | { rects: Rect[] } | Rect[]): Promise<Rect[][]> {
+    if (typeof what === 'string') return (await this.search(what)).map((m) => m.rects);
+    if (Array.isArray(what)) return what.length ? [what] : [];
+    return what.rects.length ? [what.rects] : [];
+  }
+
+  /** Add a sticky note (comment) at a point. */
+  addNote(point: Point, text: string, options: { color?: ColorInput; author?: string; icon?: NoteIcon } = {}): Promise<Annotation> {
+    return this.addAnnotation({ type: 'note', point, contents: text, ...options });
+  }
+
+  /** Add a text box. */
+  addFreeText(
+    rect: Rect,
+    text: string,
+    options: { fontSize?: number; fontColor?: ColorInput; backgroundColor?: ColorInput; textAlign?: 'left' | 'center' | 'right'; borderWidth?: number } = {},
+  ): Promise<Annotation> {
+    const { backgroundColor, ...rest } = options;
+    return this.addAnnotation({ type: 'freetext', rect, text, color: backgroundColor, ...rest });
+  }
+
+  /** Add a freehand drawing. Each stroke is a list of page-space points. */
+  addInk(strokes: Point[][], options: { color?: ColorInput; width?: number; opacity?: number } = {}): Promise<Annotation> {
+    return this.addAnnotation({ type: 'ink', inkList: strokes, color: options.color, borderWidth: options.width, opacity: options.opacity });
+  }
+
+  /** Add a rectangle or ellipse. */
+  addShape(
+    shape: 'square' | 'circle',
+    rect: Rect,
+    options: { color?: ColorInput; fillColor?: ColorInput; width?: number; opacity?: number } = {},
+  ): Promise<Annotation> {
+    return this.addAnnotation({ type: shape, rect, color: options.color, fillColor: options.fillColor, borderWidth: options.width, opacity: options.opacity });
+  }
+
+  /** Add a line or arrow. */
+  addLine(start: Point, end: Point, options: { color?: ColorInput; width?: number; arrow?: boolean } = {}): Promise<Annotation> {
+    return this.addAnnotation({
+      type: 'line',
+      start,
+      end,
+      color: options.color,
+      borderWidth: options.width,
+      lineEndings: options.arrow ? ['None', 'OpenArrow'] : undefined,
+    });
+  }
+
+  /** Add a stamp — a standard one (`Approved`, `Draft`, …) or a PNG/JPEG image. */
+  addStamp(rect: Rect, stamp: StampName | Uint8Array = 'Approved'): Promise<Annotation> {
+    return this.addAnnotation(typeof stamp === 'string' ? { type: 'stamp', rect, icon: stamp } : { type: 'stamp', rect, image: stamp });
+  }
+
+  /** Add a clickable link to a URL or to another page. */
+  addLink(rect: Rect, target: string | { pageIndex: number }): Promise<Annotation> {
+    return this.addAnnotation(typeof target === 'string' ? { type: 'link', rect, url: target } : { type: 'link', rect, pageIndex: target.pageIndex });
+  }
+
+  /** Bake annotations and form fields into the page content so they can no longer be edited. */
+  async flatten(options: { forPrint?: boolean } = {}): Promise<void> {
+    this._check();
+    await this.engine.flattenPage(this.docId, this.index, options.forPrint ?? false);
+  }
+
+  // ------------------------------------------------------------------ redaction
+
+  /**
+   * **Permanently** remove all content (text, images, vector graphics) under the
+   * given areas and paint them black. Accepts a search query, a text range or rects.
+   * @example await page.redact('Confidential');
+   */
+  async redact(what: string | { rects: Rect[] } | Rect[], options: { fill?: boolean } = {}): Promise<number> {
+    this._check();
+    const groups = await this._rectGroups(what);
+    const rects = groups.flat();
+    if (!rects.length) return 0;
+    await this.engine.redactRects(this.docId, this.index, rects, options);
+    return groups.length;
+  }
+
+  /** Mark areas for redaction (reviewable `redact` annotations). Call {@link applyRedactions} to burn them in. */
+  async markForRedaction(what: string | { rects: Rect[] } | Rect[], options: { overlayText?: string } = {}): Promise<Annotation[]> {
+    const out: Annotation[] = [];
+    for (const rects of await this._rectGroups(what)) out.push(await this.addAnnotation({ type: 'redact', rects, ...options }));
+    return out;
+  }
+
+  /** Apply all redaction marks on this page. */
+  applyRedactions(): Promise<boolean> {
+    this._check();
+    return this.engine.applyRedactions(this.docId, this.index);
+  }
+
+  // ------------------------------------------------------------------ forms
+
+  /** Add a text field or checkbox on this page. */
+  addFormField(input: { type: 'text' | 'checkbox'; name: string; rect: Rect; value?: string | boolean; fontSize?: number }): Promise<FormField> {
+    this._check();
+    return this.engine.addFormField(this.docId, this.index, input);
   }
 
   // ------------------------------------------------------------------ structure

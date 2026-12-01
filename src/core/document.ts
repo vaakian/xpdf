@@ -1,7 +1,7 @@
 import type { AsyncEngine } from '../engine';
 import { PDFError } from './errors';
 import { PDFPage } from './page';
-import type { DocumentInfo, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
+import type { DocumentInfo, FormField, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
 
 export type PageRef = PDFPage | number;
 
@@ -254,6 +254,33 @@ export class PDFDocument {
   getOutline(): Promise<OutlineItem[]> {
     this._check();
     return this._engine.getOutline(this._id);
+  }
+
+  // ------------------------------------------------------------------ forms
+
+  /** All AcroForm fields with their values and widget positions. */
+  getFormFields(): Promise<FormField[]> {
+    this._check();
+    return this._engine.getFormFields(this._id);
+  }
+
+  /** Set one field. Strings for text/choice/radio fields, booleans for checkboxes. */
+  setFormField(name: string, value: string | boolean): Promise<void> {
+    this._check();
+    return this._engine.setFormFieldValue(this._id, name, value);
+  }
+
+  /**
+   * Fill many fields at once.
+   * @example await doc.fillForm({ name: 'Ada', subscribe: true, country: 'UK' });
+   */
+  async fillForm(values: Record<string, string | boolean>): Promise<void> {
+    for (const [name, value] of Object.entries(values)) await this.setFormField(name, value);
+  }
+
+  /** Flatten every page: annotations and form fields become static content. */
+  async flatten(options: { forPrint?: boolean } = {}): Promise<void> {
+    for (const p of this._pages) await p.flatten(options);
   }
 
   /** Document-level information: version, permissions, encryption, form type… */

@@ -1,7 +1,7 @@
-import { TextEngine } from './text';
+import { AnnotationEngine } from './annotations';
 
 /** The full synchronous engine. Feature modules extend the chain. */
-export class PdfiumEngine extends TextEngine {}
+export class PdfiumEngine extends AnnotationEngine {}
 
 type Fn = (...args: any[]) => any;
 type MethodKeys<T> = { [K in keyof T]: T[K] extends Fn ? K : never }[keyof T];

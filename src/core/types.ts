@@ -256,3 +256,165 @@ export interface OutlineItem {
   target: LinkTarget | null;
   children: OutlineItem[];
 }
+
+// ---------------------------------------------------------------- annotations
+
+export type AnnotationType =
+  | 'note'
+  | 'link'
+  | 'freetext'
+  | 'line'
+  | 'square'
+  | 'circle'
+  | 'polygon'
+  | 'polyline'
+  | 'highlight'
+  | 'underline'
+  | 'squiggly'
+  | 'strikeout'
+  | 'stamp'
+  | 'caret'
+  | 'ink'
+  | 'popup'
+  | 'fileattachment'
+  | 'widget'
+  | 'redact'
+  | 'unknown';
+
+export type NoteIcon = 'Comment' | 'Key' | 'Note' | 'Help' | 'NewParagraph' | 'Paragraph' | 'Insert';
+export type StampName =
+  | 'Approved'
+  | 'Experimental'
+  | 'NotApproved'
+  | 'AsIs'
+  | 'Expired'
+  | 'NotForPublicRelease'
+  | 'Confidential'
+  | 'Final'
+  | 'Sold'
+  | 'Departmental'
+  | 'ForComment'
+  | 'TopSecret'
+  | 'Draft'
+  | 'ForPublicRelease';
+
+export type LineEnding = 'None' | 'Square' | 'Circle' | 'Diamond' | 'OpenArrow' | 'ClosedArrow' | 'Butt' | 'ROpenArrow' | 'RClosedArrow' | 'Slash';
+
+export interface AnnotationFlags {
+  invisible?: boolean;
+  hidden?: boolean;
+  print?: boolean;
+  noZoom?: boolean;
+  noRotate?: boolean;
+  noView?: boolean;
+  readOnly?: boolean;
+  locked?: boolean;
+  lockedContents?: boolean;
+}
+
+/** An annotation as read from a page. All geometry is in page space. */
+export interface Annotation {
+  /** Stable identifier (the annotation's /NM, or `#<object number>` when it has none). */
+  id: string;
+  type: AnnotationType;
+  pageIndex: number;
+  rect: Rect;
+  /** Stroke / main color (`#rrggbb`). */
+  color?: string;
+  /** Fill color for shapes (`#rrggbb`). */
+  fillColor?: string;
+  /** 0–1 */
+  opacity: number;
+  borderWidth?: number;
+  contents?: string;
+  author?: string;
+  subject?: string;
+  /** Raw PDF date string. */
+  modified?: string;
+  created?: string;
+  flags: AnnotationFlags;
+  /** Markup annotations: one rect per highlighted line fragment. */
+  rects?: Rect[];
+  /** Ink annotations: list of strokes. */
+  inkList?: Point[][];
+  /** Line annotations. */
+  line?: { start: Point; end: Point };
+  /** Polygon / polyline vertices. */
+  vertices?: Point[];
+  /** Free text. */
+  fontSize?: number;
+  fontColor?: string;
+  textAlign?: 'left' | 'center' | 'right';
+  /** Note icon / stamp name. */
+  icon?: string;
+  /** Link target. */
+  target?: LinkTarget;
+  /** Widget: the field this widget belongs to. */
+  fieldName?: string;
+}
+
+interface BaseAnnotationInput {
+  /** Optional custom id (stored in /NM). Generated when omitted. */
+  id?: string;
+  color?: ColorInput;
+  /** 0–1. Default 1 (highlights default to 1 with multiply-like appearance). */
+  opacity?: number;
+  contents?: string;
+  author?: string;
+  subject?: string;
+  flags?: AnnotationFlags;
+}
+
+export type AnnotationInput =
+  | (BaseAnnotationInput & { type: 'highlight' | 'underline' | 'squiggly' | 'strikeout'; rects: Rect[] })
+  | (BaseAnnotationInput & { type: 'note'; point: Point; icon?: NoteIcon })
+  | (BaseAnnotationInput & { type: 'freetext'; rect: Rect; text: string; fontSize?: number; fontColor?: ColorInput; textAlign?: 'left' | 'center' | 'right'; borderWidth?: number })
+  | (BaseAnnotationInput & { type: 'square' | 'circle'; rect: Rect; fillColor?: ColorInput; borderWidth?: number })
+  | (BaseAnnotationInput & { type: 'line'; start: Point; end: Point; borderWidth?: number; lineEndings?: [LineEnding, LineEnding] })
+  | (BaseAnnotationInput & { type: 'polygon' | 'polyline'; vertices: Point[]; fillColor?: ColorInput; borderWidth?: number })
+  | (BaseAnnotationInput & { type: 'ink'; inkList: Point[][]; borderWidth?: number })
+  | (BaseAnnotationInput & { type: 'stamp'; rect: Rect; icon?: StampName; image?: Uint8Array })
+  | (BaseAnnotationInput & { type: 'link'; rect: Rect; url?: string; pageIndex?: number })
+  | (BaseAnnotationInput & { type: 'redact'; rects: Rect[]; fillColor?: ColorInput; overlayText?: string })
+  | (BaseAnnotationInput & { type: 'caret'; rect: Rect });
+
+/** Fields that can be changed on an existing annotation. */
+export interface AnnotationPatch {
+  rect?: Rect;
+  color?: ColorInput;
+  fillColor?: ColorInput | null;
+  opacity?: number;
+  contents?: string;
+  author?: string;
+  subject?: string;
+  borderWidth?: number;
+  flags?: AnnotationFlags;
+  rects?: Rect[];
+  inkList?: Point[][];
+  /** Free text content. */
+  text?: string;
+  fontSize?: number;
+  fontColor?: ColorInput;
+}
+
+// ---------------------------------------------------------------- forms
+
+export type FormFieldType = 'text' | 'checkbox' | 'radio' | 'combobox' | 'listbox' | 'button' | 'signature' | 'unknown';
+
+export interface FormField {
+  name: string;
+  type: FormFieldType;
+  /** Current value. For checkboxes/radios: whether the widget is checked is in `checked`. */
+  value: string;
+  checked?: boolean;
+  /** Choice fields. */
+  options?: { label: string; selected: boolean }[];
+  readOnly: boolean;
+  required: boolean;
+  multiline?: boolean;
+  password?: boolean;
+  /** Export value of a checkbox/radio widget ("on" state name). */
+  exportValue?: string;
+  /** Where the field appears (one entry per widget). */
+  widgets: { pageIndex: number; rect: Rect; annotationId: string }[];
+}
