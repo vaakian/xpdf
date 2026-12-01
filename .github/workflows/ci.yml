@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node: [18, 20, 22]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - name: Smoke-test ESM and CJS builds
+        run: |
+          node --input-type=module -e "import {PDF} from './dist/index.js'; const d = await PDF.open('tests/fixtures/tracemonkey.pdf'); if (d.pageCount !== 14) process.exit(1)"
+          node -e "require('./dist/index.cjs').PDF.open('tests/fixtures/tracemonkey.pdf').then(d => { if (d.pageCount !== 14) process.exit(1) })"
