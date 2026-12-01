@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+*.log
+.vitepress/cache
+docs/.vitepress/cache
+docs/.vitepress/dist
+demo/dist
+test-results/
+playwright-report/
+*.tgz
