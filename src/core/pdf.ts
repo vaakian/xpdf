@@ -2,6 +2,7 @@ import { asyncEngine, PdfiumEngine, type AsyncEngine } from '../engine';
 import { loadPdfium, type WasmOptions } from '../engine/loader';
 import { PDFDocument } from './document';
 import { readSource, type PDFSource } from './source';
+import { createWorkerEngine } from '../worker/client';
 import type { OpenOptions } from './types';
 
 export interface InitOptions extends WasmOptions {}
@@ -47,6 +48,18 @@ export const PDF = {
     initOptions = options;
     enginePromise = null;
     await getEngine();
+  },
+
+  /**
+   * Run PDFium inside a Web Worker so rendering never blocks the UI thread. Call once before `open()`.
+   * The API stays exactly the same.
+   * @example
+   * PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type: 'module' }));
+   */
+  async useWorker(worker: Worker, options: InitOptions = {}): Promise<void> {
+    const { engine, ready } = createWorkerEngine(worker, { ...initOptions, ...options });
+    setEngine(ready.then(() => engine));
+    await ready;
   },
 
   /** Open a PDF from a URL, file path (Node.js), `File`/`Blob`, `ArrayBuffer`, `Uint8Array` or `Response`. */

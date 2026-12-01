@@ -7,7 +7,7 @@ Each milestone = feature + tests + docs section, committed & pushed to `main`.
 - [x] M2 — Text: extraction, char/word/line geometry, selection, search, links, outline
 - [x] M3 — Annotations: read/create/update/delete (highlight, underline, strikeout, ink, square, circle, line, free text, note, stamp, link), forms, redaction
 - [x] M4 — Editing: page ops (insert/delete/move/rotate/merge/split/import), page objects (text/image/path), text replace, redaction, outline, attachments, encryption
-- [ ] M5 — Worker backend: same API off the main thread
+- [x] M5 — Worker backend: same API off the main thread
 - [ ] M6 — Viewer (`xpdfjs/viewer`): virtualized pages, text-layer selection, search highlight, annotation tools
 - [ ] M7 — Docs site (VitePress) + SPEC + demo app
 - [ ] M8 — CI (typecheck/test/build) + GitHub Pages

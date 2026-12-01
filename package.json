@@ -34,6 +34,7 @@
         "default": "./dist/index.cjs"
       }
     },
+    "./worker": { "types": "./dist/worker.d.ts", "import": "./dist/worker.js", "default": "./dist/worker.js" },
     "./package.json": "./package.json"
   },
   "files": [
