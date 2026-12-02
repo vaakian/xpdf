@@ -13,13 +13,15 @@ async function until(page, fn, arg, timeout = 10000) {
   throw new Error('timeout waiting for ' + fn.toString().slice(0, 80));
 }
 const hasAnnot = (type) => window.doc.getPage(0).getAnnotations().then((l) => l.some((a) => a.type === type));
-const page = await browser.newPage({ viewport: { width: 1400, height: 900 } });
+const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
+const page = await context.newPage();
 const errors = [];
 page.on('pageerror', (e) => errors.push(String(e)));
 page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
 await page.goto(url);
 await page.waitForSelector('.xpdf-page canvas.xpdf-canvas', { timeout: 30000 });
-await page.waitForSelector('.xpdf-text-layer span');
+await page.waitForFunction(() => window.viewer && window.doc);
 await page.screenshot({ path: `${out}/e2e-1-loaded.png` });
 
 // search
@@ -28,15 +30,52 @@ await page.waitForFunction(() => document.querySelector('#hits')?.textContent?.i
 const hits = await page.textContent('#hits');
 await page.click('#findNext');
 
-// native text selection via the text layer
-const sel = await page.evaluate(() => {
-  const span = [...document.querySelectorAll('.xpdf-text-layer span')].find((s) => s.textContent.startsWith('Trace-based'));
-  const r = document.createRange();
-  r.selectNodeContents(span);
-  getSelection().removeAllRanges();
-  getSelection().addRange(r);
-  return window.viewer.getSelectedText();
+// canvas text selection: real mouse drag over the title with the select tool
+await page.evaluate(() => window.viewer.goToPage(0));
+await page.waitForTimeout(200);
+const pb = await page.locator('.xpdf-page').first().boundingBox();
+const z = await page.evaluate(() => window.viewer.zoom);
+const t = await page.evaluate(async () => {
+  const l = await window.doc.getPage(0).getTextLayout();
+  const line = l.lines.find((x) => x.text.startsWith('Trace-based'));
+  return { line: line.rect, w: line.words.map((w) => w.rect) };
 });
+const toClient = (x, y) => [pb.x + x * z, pb.y + y * z];
+const midY = t.line.y + t.line.height / 2;
+await page.mouse.move(...toClient(t.w[0].x + 0.5, midY));
+await page.mouse.down();
+await page.mouse.move(...toClient(t.w[2].x + t.w[2].width - 0.5, midY), { steps: 6 });
+await page.mouse.up();
+const sel = await page.evaluate(() => window.viewer.getSelectedText());
+
+// the band is drawn on the highlight canvas exactly over the glyphs
+const band = await page.evaluate(({ r, outside }) => {
+  const cv = document.querySelector('.xpdf-page .xpdf-highlight');
+  if (!cv) return null;
+  const k = (cv.width / document.querySelector('.xpdf-page').offsetWidth) * window.viewer.zoom; // canvas px per point
+  const a = (x, y) => cv.getContext('2d').getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3];
+  return { inside: a(r.x + r.width / 2, r.y + r.height / 2), above: a(r.x + r.width / 2, outside) };
+}, { r: t.w[1], outside: t.line.y - 3 });
+
+// Ctrl/Cmd+C copies through the clipboard
+// (headless Chromium doesn't expose event-written data to readText, so inspect the copy event itself)
+await page.evaluate(() => document.addEventListener('copy', (e) => (window.__copied = e.clipboardData.getData('text/plain'))));
+await page.keyboard.press('ControlOrMeta+KeyC');
+const clip = await page.evaluate(() => window.__copied ?? '');
+const clipApi = await page.evaluate(async () => (await window.viewer.copySelection(), navigator.clipboard.readText()));
+
+// double-click = word, triple-click = line
+await page.waitForTimeout(500);
+await page.mouse.dblclick(...toClient(t.w[1].x + t.w[1].width / 2, midY));
+const dblWord = await page.evaluate(() => window.viewer.getSelectedText());
+await page.waitForTimeout(500);
+const [lx, ly] = toClient(t.w[3].x + 2, midY);
+await page.mouse.click(lx, ly);
+await page.mouse.click(lx, ly);
+await page.mouse.click(lx, ly);
+const line = await page.evaluate(() => window.viewer.getSelectedText());
+const cursor = await page.evaluate(() => document.querySelector('.xpdf-viewer').style.cursor);
+await page.keyboard.press('Escape');
 
 // highlight tool: drag across the title
 await page.evaluate(() => window.viewer.goToPage(0));
@@ -133,6 +172,6 @@ await p2.keyboard.press('Delete');
 await until(p2, (id) => window.doc.getPage(0).getAnnotations().then((l) => !l.some((a) => a.id === id)), shape);
 await p2.screenshot({ path: `${out}/e2e-4-main-thread-edits.png` });
 
-console.log(JSON.stringify({ hits, selected: sel, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
+console.log(JSON.stringify({ hits, selected: sel, band, clip, clipApi, dblWord, line, cursor, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
 await browser.close();
-if (errors.length || !sel.startsWith('Trace-based') || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);
+if (errors.length || sel !== 'Trace-based Just-in-Time Type' || clip !== sel || clipApi !== sel || dblWord !== 'Just-in-Time' || !line.startsWith('Trace-based') || !band || !band.inside || band.above || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);

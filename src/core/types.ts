@@ -185,6 +185,8 @@ export interface TextChar {
   angle: number;
   /** `true` for characters PDFium synthesised (spaces / line breaks inferred from layout). */
   generated: boolean;
+  /** `true` for a hyphen that breaks a word at the end of a line (dropped when copying text). */
+  hyphen?: boolean;
 }
 
 export interface TextWord {

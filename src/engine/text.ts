@@ -1,5 +1,6 @@
 import { PagesEngine } from './pages';
 import { apply, transformRect } from '../core/matrix';
+import { hitOffset, rangeRects, rangeText } from '../core/text-geometry';
 import type {
   LinkTarget,
   OutlineItem,
@@ -34,7 +35,7 @@ export class TextEngine extends PagesEngine {
     if (n <= 0) return '';
     return this.mem.scratch((n + 1) * 2, (buf) => {
       const written = this.m.FPDFText_GetText(tp, 0, n, buf);
-      return this.mem.readUtf16(buf, Math.max(0, written - 1) * 2);
+      return this.mem.readUtf16(buf, Math.max(0, written - 1) * 2).replace(/\u0002/g, '-');
     });
   }
 
@@ -51,7 +52,9 @@ export class TextEngine extends PagesEngine {
     this.mem.scratch(16, (box) => {
       for (let i = 0; i < n; i++) {
         const cp = this.m.FPDFText_GetUnicode(tp, i);
-        const ch = cp ? String.fromCodePoint(cp) : '';
+        // PDFium reports end-of-line hyphens as U+0002
+        const hyphen = cp === 2 || this.m.FPDFText_IsHyphen(tp, i) === 1;
+        const ch = hyphen ? '-' : cp ? String.fromCodePoint(cp) : '';
         let rect: Rect = { x: 0, y: 0, width: 0, height: 0 };
         if (this.m.FPDFText_GetLooseCharBox(tp, i, box)) {
           const l = this.mem.getF32(box), t = this.mem.getF32(box + 4), r = this.mem.getF32(box + 8), b = this.mem.getF32(box + 12);
@@ -63,6 +66,7 @@ export class TextEngine extends PagesEngine {
           fontSize: r3(this.m.FPDFText_GetFontSize(tp, i)),
           angle: r3((this.m.FPDFText_GetCharAngle(tp, i) * 180) / Math.PI),
           generated: this.m.FPDFText_IsGenerated(tp, i) === 1,
+          ...(hyphen ? { hyphen: true } : {}),
         });
         text += ch;
       }
@@ -89,7 +93,7 @@ export class TextEngine extends PagesEngine {
         ? ''
         : this.mem.scratch((len + 1) * 2, (buf) => {
             const w = this.m.FPDFText_GetText(tp, s, len, buf);
-            return this.mem.readUtf16(buf, Math.max(0, w - 1) * 2);
+            return this.mem.readUtf16(buf, Math.max(0, w - 1) * 2).replace(/\u0002/g, '-');
           });
     return { pageIndex: index, start: s, length: len, text, rects: len ? this.rangeRects(docId, index, tp, s, len) : [] };
   }
@@ -111,12 +115,12 @@ export class TextEngine extends PagesEngine {
   /** Selection between two page-space points (like a mouse drag). */
   getSelection(docId: number, index: number, from: Point, to: Point): TextRange | null {
     const layout = this.getTextLayout(docId, index);
-    const a = nearestChar(layout.chars, from);
-    const b = nearestChar(layout.chars, to);
-    if (a < 0 || b < 0) return null;
-    const s = Math.min(a, b);
-    const e = Math.max(a, b);
-    return this.getTextRange(docId, index, s, e - s + 1);
+    const a = hitOffset(layout, from);
+    const b = hitOffset(layout, to);
+    if (a === null || b === null) return null;
+    const start = Math.min(a, b);
+    const end = Math.max(a, b);
+    return { pageIndex: index, start, length: end - start, text: rangeText(layout, start, end), rects: rangeRects(layout, start, end).map(roundRect) };
   }
 
   /** Text inside a page-space rectangle. */
@@ -289,25 +293,6 @@ export class TextEngine extends PagesEngine {
 
 function overlaps(a: Rect, b: Rect): boolean {
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
-}
-
-function nearestChar(chars: TextChar[], p: Point): number {
-  let best = -1;
-  let bestD = Infinity;
-  for (let i = 0; i < chars.length; i++) {
-    const r = chars[i].rect;
-    if (!r.width && !r.height) continue;
-    const dx = p.x < r.x ? r.x - p.x : p.x > r.x + r.width ? p.x - r.x - r.width : 0;
-    const dy = p.y < r.y ? r.y - p.y : p.y > r.y + r.height ? p.y - r.y - r.height : 0;
-    // vertical distance weighs more: prefer the right line
-    const dd = dx + dy * 4;
-    if (dd < bestD) {
-      bestD = dd;
-      best = i;
-      if (dd === 0) break;
-    }
-  }
-  return best;
 }
 
 /** Group characters into lines and words using PDFium's generated line breaks plus geometry. */

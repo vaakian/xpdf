@@ -2,7 +2,8 @@ import { PDF } from '../core/pdf';
 import { PDFDocument } from '../core/document';
 import type { PDFPage } from '../core/page';
 import type { PDFSource } from '../core/source';
-import type { Annotation, ColorInput, Point, Rect, SearchMatch, SearchOptions, TextRange } from '../core/types';
+import { charAt, hitOffset, isOverText, lineRange, rangeRects, rangeText, wordRange } from '../core/text-geometry';
+import type { Annotation, ColorInput, Point, Rect, SearchMatch, SearchOptions, TextLayout } from '../core/types';
 import { injectStyles } from './styles';
 
 export type ZoomMode = number | 'fit-width' | 'fit-page';
@@ -36,8 +37,10 @@ export interface ViewerOptions {
   zoom?: ZoomMode;
   /** Gap between pages in CSS px. Default 16. */
   gap?: number;
-  /** Build a transparent text layer for native selection / copy. Default true. */
-  textLayer?: boolean;
+  /** Enable text selection (drawn natively on canvas from PDFium glyph boxes). Default true. */
+  textSelection?: boolean;
+  /** Text selection colour. Default `rgba(0, 110, 255, 0.32)` (multiplied onto the page). */
+  selectionColor?: string;
   /** Upper bound for devicePixelRatio used when rendering (memory vs sharpness). Default 2. */
   maxPixelRatio?: number;
   /** Pages rendered beyond the viewport, in viewport heights. Default 1. */
@@ -50,6 +53,19 @@ export interface ViewerOptions {
   openUrl?: (url: string) => void;
 }
 
+/** A position between two characters of a page. */
+export interface TextPosition {
+  pageIndex: number;
+  /** Caret offset: `offset` sits before character `offset`. */
+  offset: number;
+}
+
+/** The current text selection, split per page. */
+export interface ViewerSelection {
+  text: string;
+  ranges: { pageIndex: number; start: number; end: number; text: string; rects: Rect[] }[];
+}
+
 export interface ViewerEvents {
   /** Document loaded (or re-laid out after `reload()`). */
   load: { document: PDFDocument };
@@ -57,8 +73,8 @@ export interface ViewerEvents {
   pagechange: { pageIndex: number };
   zoomchange: { zoom: number };
   toolchange: { tool: ViewerTool };
-  /** Native text selection changed (select tool). */
-  selectionchange: { text: string; pageIndex: number | null };
+  /** Text selection changed. `text` is empty when the selection was cleared. */
+  selectionchange: { text: string; pageIndex: number | null; selection: ViewerSelection | null };
   annotationcreate: { annotation: Annotation };
   annotationselect: { annotation: Annotation | null };
   annotationremove: { annotation: Annotation };
@@ -73,23 +89,34 @@ type Handler<T> = (ev: T) => void;
 interface PageView {
   page: PDFPage;
   el: HTMLDivElement;
+  /** Rendered page bitmap. */
   canvas: HTMLCanvasElement | null;
-  textLayer: HTMLDivElement;
-  searchLayer: HTMLDivElement;
+  /** Overlay canvas for selection + search highlights (multiplied onto the page). */
+  hl: HTMLCanvasElement | null;
   linkLayer: HTMLDivElement;
   uiLayer: HTMLDivElement;
   renderedZoom: number;
   renderToken: number;
-  textBuilt: boolean;
   linksBuilt: boolean;
   annotations: Annotation[] | null;
+  layout: TextLayout | null;
+  layoutPromise: Promise<TextLayout> | null;
+}
+
+interface SelectionState {
+  anchor: TextPosition;
+  focus: TextPosition;
+  /** Colour override while a markup tool is dragging. */
+  color?: string;
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-let measureCtx: CanvasRenderingContext2D | null = null;
+const MARKUP_TOOLS = new Set<ViewerTool>(['highlight', 'underline', 'strikeout', 'squiggly', 'redact']);
+
+const cmp = (a: TextPosition, b: TextPosition) => a.pageIndex - b.pageIndex || a.offset - b.offset;
 
 /**
- * A complete, framework-agnostic PDF viewer: virtualized rendering, native text
+ * A complete, framework-agnostic PDF viewer: virtualized rendering, canvas-drawn text
  * selection, search highlighting, links, and annotation tools.
  *
  * @example
@@ -117,13 +144,26 @@ export class PDFViewer {
   private resizeObs: ResizeObserver | null = null;
   private search: { query: string; options: SearchOptions; matches: SearchMatch[]; index: number } | null = null;
   private selected: Annotation | null = null;
+  private sel: SelectionState | null = null;
+  /** Pages whose highlight canvas currently shows something. */
+  private painted = new Set<number>();
   private cleanup: (() => void)[] = [];
   private destroyed = false;
+  /** Multi-click tracking (pointerdown's `detail` is unreliable across browsers). */
+  private lastClick = { t: 0, x: 0, y: 0, count: 0 };
 
   constructor(container: HTMLElement, options: ViewerOptions = {}) {
     injectStyles(container.ownerDocument);
     this.container = container;
-    this.options = { zoom: 'fit-width', gap: 16, textLayer: true, maxPixelRatio: 2, overscan: 1, ...options };
+    this.options = {
+      zoom: 'fit-width',
+      gap: 16,
+      textSelection: true,
+      selectionColor: 'rgba(0, 110, 255, 0.32)',
+      maxPixelRatio: 2,
+      overscan: 1,
+      ...options,
+    };
     this.zoomMode = this.options.zoom;
     container.classList.add('xpdf-viewer');
     container.tabIndex = container.tabIndex >= 0 ? container.tabIndex : 0;
@@ -193,6 +233,7 @@ export class PDFViewer {
     this.ownsDoc = !(source instanceof PDFDocument);
     this.search = null;
     this.selected = null;
+    this.sel = null;
     this._current = 0;
     this.layout();
     this.container.scrollTop = 0;
@@ -201,8 +242,9 @@ export class PDFViewer {
     return doc;
   }
 
-  /** Rebuild all page views (call after adding / removing / moving pages). */
+  /** Rebuild all page views (call after adding / removing / moving / rotating pages). */
   reload(): void {
+    this.sel = null;
     this.layout();
     if (this._doc) this.emit('load', { document: this._doc });
   }
@@ -212,6 +254,7 @@ export class PDFViewer {
     const d = this.container.ownerDocument;
     this.pagesEl.textContent = '';
     this.views = [];
+    this.painted.clear();
     if (!doc) return;
     this._zoom = this.computeZoom(this.zoomMode);
     for (const page of doc.pages) {
@@ -228,15 +271,15 @@ export class PDFViewer {
         page,
         el,
         canvas: null,
-        searchLayer: mk('xpdf-search-layer'),
-        textLayer: mk('xpdf-text-layer'),
+        hl: null,
         linkLayer: mk('xpdf-link-layer'),
         uiLayer: mk('xpdf-ui-layer'),
         renderedZoom: 0,
         renderToken: 0,
-        textBuilt: false,
         linksBuilt: false,
         annotations: null,
+        layout: null,
+        layoutPromise: null,
       };
       this.sizeView(view);
       this.pagesEl.appendChild(el);
@@ -276,15 +319,13 @@ export class PDFViewer {
     this._zoom = next;
     for (const v of this.views) {
       this.sizeView(v);
-      v.textBuilt = false;
       v.linksBuilt = false;
-      v.textLayer.textContent = '';
       v.linkLayer.textContent = '';
-      this.drawSearch(v);
-      this.drawSelection(v);
+      this.drawAnnotationBox(v);
     }
     c.scrollTop = anchorY * c.scrollHeight - c.clientHeight / 2;
     c.scrollLeft = anchorX * c.scrollWidth - c.clientWidth / 2;
+    this.repaintAll();
     this.emit('zoomchange', { zoom: next });
     this.updateVisible();
   }
@@ -355,15 +396,18 @@ export class PDFViewer {
     this.queue = this.queue.then(() => this.renderView(v, token)).catch((error) => this.emit('error', { error }));
   }
 
+  private pixelRatio(): number {
+    return Math.min(this.options.maxPixelRatio, globalThis.devicePixelRatio || 1);
+  }
+
   private async renderView(v: PageView, token: number): Promise<void> {
     if (this.destroyed || token !== v.renderToken || !this._doc || this._doc.closed) return;
-    // still visible?
     const c = this.container;
     const over = c.clientHeight * (this.options.overscan + 1);
     const y0 = v.el.offsetTop;
     if (y0 + v.el.offsetHeight < c.scrollTop - over || y0 > c.scrollTop + c.clientHeight + over) return;
     const zoom = this._zoom;
-    let scale = zoom * Math.min(this.options.maxPixelRatio, globalThis.devicePixelRatio || 1);
+    let scale = zoom * this.pixelRatio();
     // Keep each canvas under ~16 megapixels (browser limits & memory); CSS scales it up.
     const MAX_PIXELS = 16_777_216;
     const pixels = v.page.width * v.page.height * scale * scale;
@@ -379,41 +423,20 @@ export class PDFViewer {
     v.el.insertBefore(canvas, v.el.firstChild);
     v.canvas = canvas;
     v.renderedZoom = zoom;
-    if (this.options.textLayer && !v.textBuilt) await this.buildTextLayer(v);
     if (!v.linksBuilt) await this.buildLinkLayer(v);
+    // prefetch glyph geometry so selection / cursor feedback is instant
+    if (this.options.textSelection) void this.ensureLayout(v).catch(() => undefined);
     this.emit('pagerender', { pageIndex: v.page.index });
   }
 
-  private async buildTextLayer(v: PageView): Promise<void> {
-    v.textBuilt = true;
-    const layout = await v.page.getTextLayout();
-    const zoom = this._zoom;
-    const frag = this.container.ownerDocument.createDocumentFragment();
-    measureCtx ??= this.container.ownerDocument.createElement('canvas').getContext('2d');
-    for (const line of layout.lines) {
-      const text = line.text.replace(/[\r\n]+/g, '');
-      if (!text.trim()) continue;
-      const r = line.rect;
-      const vertical = r.height > r.width * 1.5 && text.length > 2;
-      const span = this.container.ownerDocument.createElement('span');
-      span.textContent = text + ' ';
-      const fontPx = (vertical ? r.width : r.height) * zoom;
-      span.style.fontSize = `${fontPx}px`;
-      span.style.fontFamily = 'sans-serif';
-      span.style.left = `${(vertical ? r.x + r.width : r.x) * zoom}px`;
-      span.style.top = `${r.y * zoom}px`;
-      let scaleX = 1;
-      if (measureCtx) {
-        measureCtx.font = `${fontPx}px sans-serif`;
-        const w = measureCtx.measureText(text).width;
-        if (w > 0) scaleX = ((vertical ? r.height : r.width) * zoom) / w;
-      }
-      span.style.transform = vertical ? `rotate(90deg) scaleX(${scaleX})` : `scaleX(${scaleX})`;
-      span.dataset.start = String(line.start);
-      frag.appendChild(span);
-    }
-    v.textLayer.textContent = '';
-    v.textLayer.appendChild(frag);
+  private ensureLayout(v: PageView): Promise<TextLayout> {
+    if (v.layout) return Promise.resolve(v.layout);
+    v.layoutPromise ??= v.page.getTextLayout().then((l) => {
+      v.layout = l;
+      v.layoutPromise = null;
+      return l;
+    });
+    return v.layoutPromise;
   }
 
   private async buildLinkLayer(v: PageView): Promise<void> {
@@ -441,7 +464,8 @@ export class PDFViewer {
           e.preventDefault();
           this.goToPage(t.pageIndex, t.y !== undefined ? { y: t.y } : undefined);
         });
-      }
+      } else continue;
+      a.draggable = false;
       v.linkLayer.appendChild(a);
     }
   }
@@ -458,12 +482,85 @@ export class PDFViewer {
     const list = pageIndex === undefined ? this.views : ([] as number[]).concat(pageIndex).map((i) => this.views[i]).filter(Boolean);
     for (const v of list) {
       v.renderedZoom = 0;
-      v.textBuilt = false;
       v.linksBuilt = false;
       v.annotations = null;
+      // content may have changed: drop cached glyph geometry and any selection on the page
+      v.layout = null;
+      v.layoutPromise = null;
+      if (this.sel && this.selectionPages().includes(v.page.index)) this.clearSelection();
       this.schedule(v);
     }
     await this.queue;
+  }
+
+  // ------------------------------------------------------------------ highlight canvas (selection + search)
+
+  private repaintAll(): void {
+    const pages = new Set<number>(this.painted);
+    for (const p of this.selectionPages()) pages.add(p);
+    for (const m of this.search?.matches ?? []) pages.add(m.pageIndex);
+    pages.forEach((i) => this.repaint(i));
+  }
+
+  /** Redraw the highlight overlay of one page from the current selection & search state. */
+  private repaint(pageIndex: number): void {
+    const v = this.views[pageIndex];
+    if (!v) return;
+    const zoom = this._zoom;
+    const items: { rects: Rect[]; color: string; outline?: string }[] = [];
+    const s = this.search;
+    if (s) {
+      s.matches.forEach((m, i) => {
+        if (m.pageIndex !== pageIndex) return;
+        items.push(
+          i === s.index
+            ? { rects: m.rects, color: 'rgba(255, 150, 0, 0.75)', outline: 'rgba(230, 90, 0, 0.9)' }
+            : { rects: m.rects, color: 'rgba(255, 220, 0, 0.55)' },
+        );
+      });
+    }
+    const range = this.pageRange(pageIndex);
+    if (range && v.layout) {
+      items.push({ rects: rangeRects(v.layout, range[0], range[1]), color: this.sel?.color ?? this.options.selectionColor });
+    }
+    if (!items.length) {
+      if (v.hl) {
+        v.hl.remove();
+        v.hl = null;
+      }
+      this.painted.delete(pageIndex);
+      return;
+    }
+    const dpr = this.pixelRatio();
+    const w = Math.max(1, Math.round(v.page.width * zoom * dpr));
+    const h = Math.max(1, Math.round(v.page.height * zoom * dpr));
+    if (!v.hl) {
+      v.hl = this.container.ownerDocument.createElement('canvas');
+      v.hl.className = 'xpdf-highlight';
+      v.el.insertBefore(v.hl, v.linkLayer);
+    }
+    if (v.hl.width !== w || v.hl.height !== h) {
+      v.hl.width = w;
+      v.hl.height = h;
+    }
+    const ctx = v.hl.getContext('2d')!;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const k = zoom * dpr;
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    for (const it of items) {
+      // one path per group: overlapping line bands are painted once (no darker seams)
+      ctx.fillStyle = it.color;
+      ctx.beginPath();
+      for (const r of it.rects) ctx.rect(r.x, r.y, r.width, r.height);
+      ctx.fill('nonzero');
+      if (it.outline) {
+        ctx.strokeStyle = it.outline;
+        ctx.lineWidth = 1.5 / zoom;
+        for (const r of it.rects) ctx.strokeRect(r.x, r.y, r.width, r.height);
+      }
+    }
+    this.painted.add(pageIndex);
   }
 
   // ------------------------------------------------------------------ search
@@ -474,10 +571,9 @@ export class PDFViewer {
     if (!this._doc || !query) return 0;
     const matches = await this._doc.search(query, options);
     this.search = { query, options, matches, index: matches.length ? 0 : -1 };
-    // start at the first match at/after the current page
     const first = matches.findIndex((m) => m.pageIndex >= this._current);
     if (first > 0) this.search.index = first;
-    this.views.forEach((v) => this.drawSearch(v));
+    this.repaintAll();
     this.revealMatch();
     return matches.length;
   }
@@ -493,16 +589,19 @@ export class PDFViewer {
   }
 
   clearFind(): void {
+    const pages = new Set((this.search?.matches ?? []).map((m) => m.pageIndex));
     this.search = null;
-    this.views.forEach((v) => (v.searchLayer.textContent = ''));
+    pages.forEach((p) => this.repaint(p));
     this.emit('searchchange', { query: '', total: 0, current: -1, match: null });
   }
 
   private stepMatch(dir: number): void {
     const s = this.search;
     if (!s || !s.matches.length) return;
+    const prev = s.matches[s.index]?.pageIndex;
     s.index = (s.index + dir + s.matches.length) % s.matches.length;
-    this.views.forEach((v) => this.drawSearch(v));
+    if (prev !== undefined) this.repaint(prev);
+    this.repaint(s.matches[s.index].pageIndex);
     this.revealMatch();
   }
 
@@ -524,29 +623,105 @@ export class PDFViewer {
     this.emit('searchchange', { query: s.query, total: s.matches.length, current: s.index, match: m });
   }
 
-  private drawSearch(v: PageView): void {
-    v.searchLayer.textContent = '';
-    const s = this.search;
-    if (!s) return;
-    s.matches.forEach((m, i) => {
-      if (m.pageIndex !== v.page.index) return;
-      for (const r of m.rects) {
-        const d = this.container.ownerDocument.createElement('div');
-        if (i === s.index) d.className = 'current';
-        this.place(d, r);
-        v.searchLayer.appendChild(d);
-      }
+  // ------------------------------------------------------------------ text selection
+
+  /** Ordered [start, end] positions of the current selection. */
+  private ordered(): [TextPosition, TextPosition] | null {
+    const s = this.sel;
+    if (!s) return null;
+    return cmp(s.anchor, s.focus) <= 0 ? [s.anchor, s.focus] : [s.focus, s.anchor];
+  }
+
+  private selectionPages(): number[] {
+    const o = this.ordered();
+    if (!o) return [];
+    const out: number[] = [];
+    for (let i = o[0].pageIndex; i <= o[1].pageIndex; i++) out.push(i);
+    return out;
+  }
+
+  /** `[start, end)` of the selection on one page, or null. */
+  private pageRange(pageIndex: number): [number, number] | null {
+    const o = this.ordered();
+    if (!o) return null;
+    const [a, b] = o;
+    if (pageIndex < a.pageIndex || pageIndex > b.pageIndex) return null;
+    const layout = this.views[pageIndex]?.layout;
+    const n = layout?.chars.length ?? 0;
+    const start = pageIndex === a.pageIndex ? a.offset : 0;
+    const end = pageIndex === b.pageIndex ? b.offset : n;
+    return end > start ? [start, end] : null;
+  }
+
+  /**
+   * The current text selection with per-page ranges and highlight rects (page space).
+   * Pages whose glyph geometry is not loaded yet are skipped.
+   */
+  getSelection(): ViewerSelection | null {
+    const pages = this.selectionPages();
+    if (!pages.length) return null;
+    const ranges: ViewerSelection['ranges'] = [];
+    for (const p of pages) {
+      const r = this.pageRange(p);
+      const layout = this.views[p]?.layout;
+      if (!r || !layout) continue;
+      ranges.push({ pageIndex: p, start: r[0], end: r[1], text: rangeText(layout, r[0], r[1]), rects: rangeRects(layout, r[0], r[1]) });
+    }
+    if (!ranges.length) return null;
+    return { text: ranges.map((r) => r.text).join('\n').replace(/\n{3,}/g, '\n\n'), ranges };
+  }
+
+  /** Currently selected text. */
+  getSelectedText(): string {
+    return this.getSelection()?.text ?? '';
+  }
+
+  /** Select a character range on a page (e.g. a search match: `selectText(m.pageIndex, m.start, m.start + m.length)`). */
+  async selectText(pageIndex: number, start: number, end: number): Promise<void> {
+    const v = this.views[pageIndex];
+    if (!v) return;
+    await this.ensureLayout(v);
+    this.setSelection({ anchor: { pageIndex, offset: start }, focus: { pageIndex, offset: end } });
+  }
+
+  /** Select all text of a page (default: the current page). */
+  async selectAll(pageIndex = this._current): Promise<void> {
+    const v = this.views[pageIndex];
+    if (!v) return;
+    const layout = await this.ensureLayout(v);
+    this.setSelection({ anchor: { pageIndex, offset: 0 }, focus: { pageIndex, offset: layout.chars.length } });
+  }
+
+  clearSelection(): void {
+    if (!this.sel) return;
+    this.setSelection(null);
+  }
+
+  /** Copy the selected text to the clipboard. Resolves to the copied text. */
+  async copySelection(): Promise<string> {
+    const text = this.getSelectedText();
+    if (text) await globalThis.navigator?.clipboard?.writeText(text);
+    return text;
+  }
+
+  private setSelection(next: SelectionState | null, emit = true): void {
+    const before = new Set(this.selectionPages());
+    this.sel = next;
+    for (const p of this.selectionPages()) before.add(p);
+    before.forEach((p) => this.repaint(p));
+    if (emit) this.emitSelection();
+  }
+
+  private emitSelection(): void {
+    const selection = this.sel && !this.sel.color ? this.getSelection() : null;
+    this.emit('selectionchange', {
+      text: selection?.text ?? '',
+      pageIndex: selection ? selection.ranges[0].pageIndex : null,
+      selection,
     });
   }
 
-  // ------------------------------------------------------------------ selection
-
-  /** Currently selected text (native selection in the text layer). */
-  getSelectedText(): string {
-    const sel = this.container.ownerDocument.getSelection();
-    if (!sel || sel.isCollapsed || !this.container.contains(sel.anchorNode)) return '';
-    return sel.toString().replace(/ +\n/g, '\n');
-  }
+  // ------------------------------------------------------------------ annotations
 
   /** The annotation currently selected with the select tool. */
   get selectedAnnotation(): Annotation | null {
@@ -556,8 +731,8 @@ export class PDFViewer {
   selectAnnotation(annotation: Annotation | null): void {
     const prev = this.selected;
     this.selected = annotation;
-    if (prev) this.drawSelection(this.views[prev.pageIndex]);
-    if (annotation) this.drawSelection(this.views[annotation.pageIndex]);
+    if (prev) this.drawAnnotationBox(this.views[prev.pageIndex]);
+    if (annotation) this.drawAnnotationBox(this.views[annotation.pageIndex]);
     this.emit('annotationselect', { annotation });
   }
 
@@ -571,7 +746,7 @@ export class PDFViewer {
     this.emit('annotationremove', { annotation: a });
   }
 
-  private drawSelection(v: PageView | undefined): void {
+  private drawAnnotationBox(v: PageView | undefined): void {
     if (!v) return;
     v.uiLayer.querySelectorAll('.xpdf-sel-box').forEach((n) => n.remove());
     const a = this.selected;
@@ -582,6 +757,22 @@ export class PDFViewer {
     v.uiLayer.appendChild(box);
   }
 
+  private async annotationAt(v: PageView, p: Point): Promise<Annotation | null> {
+    v.annotations ??= await v.page.getAnnotations();
+    return (
+      [...v.annotations]
+        .reverse()
+        .find(
+          (a) =>
+            !['link', 'widget', 'popup'].includes(a.type) &&
+            p.x >= a.rect.x &&
+            p.x <= a.rect.x + a.rect.width &&
+            p.y >= a.rect.y &&
+            p.y <= a.rect.y + a.rect.height,
+        ) ?? null
+    );
+  }
+
   // ------------------------------------------------------------------ tools
 
   /** Switch interaction mode. */
@@ -589,7 +780,7 @@ export class PDFViewer {
     this._tool = tool;
     if (style) this.toolStyle = { ...this.toolStyle, ...style };
     this.container.dataset.tool = tool;
-    if (tool !== 'select') this.container.ownerDocument.getSelection()?.removeAllRanges();
+    this.container.style.cursor = '';
     this.emit('toolchange', { tool });
   }
 
@@ -599,12 +790,30 @@ export class PDFViewer {
     return this.views[Number(el.dataset.pageIndex)];
   }
 
-  private toPagePoint(v: PageView, e: { clientX: number; clientY: number }): Point {
+  /** The page under (or nearest to) a client position — used while dragging across pages. */
+  private viewNear(clientX: number, clientY: number): PageView | undefined {
+    let best: PageView | undefined;
+    let bestD = Infinity;
+    for (const v of this.views) {
+      const r = v.el.getBoundingClientRect();
+      if (r.bottom < -2000 || r.top > globalThis.innerHeight + 2000) continue;
+      const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+      const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+      const d = dy * 4 + dx;
+      if (d < bestD) {
+        bestD = d;
+        best = v;
+      }
+    }
+    return best;
+  }
+
+  private toPagePoint(v: PageView, e: { clientX: number; clientY: number }, clamp = true): Point {
     const r = v.el.getBoundingClientRect();
-    return {
-      x: Math.max(0, Math.min(v.page.width, (e.clientX - r.left) / this._zoom)),
-      y: Math.max(0, Math.min(v.page.height, (e.clientY - r.top) / this._zoom)),
-    };
+    const x = (e.clientX - r.left) / this._zoom;
+    const y = (e.clientY - r.top) / this._zoom;
+    if (!clamp) return { x, y };
+    return { x: Math.max(0, Math.min(v.page.width, x)), y: Math.max(0, Math.min(v.page.height, y)) };
   }
 
   private bindEvents(): void {
@@ -639,45 +848,73 @@ export class PDFViewer {
     this.cleanup.push(() => c.removeEventListener('wheel', onWheel));
 
     const onKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
       if ((e.key === 'Delete' || e.key === 'Backspace') && this.selected) {
         e.preventDefault();
         void this.deleteSelectedAnnotation();
       } else if (e.key === 'Escape') {
         this.selectAnnotation(null);
-        this.container.ownerDocument.getSelection()?.removeAllRanges();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key === '=' || e.key === '+')) {
+        this.clearSelection();
+      } else if (mod && (e.key === '=' || e.key === '+')) {
         e.preventDefault();
         this.zoomIn();
-      } else if ((e.ctrlKey || e.metaKey) && e.key === '-') {
+      } else if (mod && e.key === '-') {
         e.preventDefault();
         this.zoomOut();
+      } else if (mod && e.key.toLowerCase() === 'a' && this.options.textSelection) {
+        e.preventDefault();
+        void this.selectAll();
       }
     };
     c.addEventListener('keydown', onKey);
     this.cleanup.push(() => c.removeEventListener('keydown', onKey));
 
-    const onSelChange = () => {
-      if (this._tool !== 'select') return;
-      const sel = c.ownerDocument.getSelection();
-      if (!sel || !c.contains(sel.anchorNode)) return;
-      const v = this.viewAt(sel.anchorNode instanceof Element ? sel.anchorNode : sel.anchorNode?.parentElement ?? null);
-      this.emit('selectionchange', { text: this.getSelectedText(), pageIndex: v ? v.page.index : null });
+    // Ctrl/⌘+C: with no DOM selection Chrome targets <body>, so listen on the document and
+    // only answer when the viewer has focus.
+    const doc = c.ownerDocument;
+    const onCopy = (e: ClipboardEvent) => {
+      if (!c.contains(doc.activeElement)) return;
+      const text = this.getSelectedText();
+      if (!text || !e.clipboardData) return;
+      e.preventDefault();
+      e.clipboardData.setData('text/plain', text);
     };
-    c.ownerDocument.addEventListener('selectionchange', onSelChange);
-    this.cleanup.push(() => c.ownerDocument.removeEventListener('selectionchange', onSelChange));
+    doc.addEventListener('copy', onCopy);
+    this.cleanup.push(() => doc.removeEventListener('copy', onCopy));
+
+    // I-beam cursor over text
+    const onHover = (e: PointerEvent) => {
+      if (e.buttons || this._tool !== 'select' || !this.options.textSelection) return;
+      const v = this.viewAt(e.target);
+      const overLink = (e.target as HTMLElement).closest?.('.xpdf-link-layer a');
+      const text = !!v?.layout && !overLink && isOverText(v.layout, this.toPagePoint(v, e, false));
+      const cur = text ? 'text' : '';
+      if (c.style.cursor !== cur) c.style.cursor = cur;
+    };
+    c.addEventListener('pointermove', onHover);
+    this.cleanup.push(() => c.removeEventListener('pointermove', onHover));
 
     const onDown = (e: PointerEvent) => {
       if (e.button !== 0) return;
-      if ((e.target as HTMLElement).closest?.('.xpdf-link-layer a') && (this._tool === 'select' || this._tool === 'pan')) return;
+      const onLink = (e.target as HTMLElement).closest?.('.xpdf-link-layer a');
+      if (onLink && (this._tool === 'select' || this._tool === 'pan')) return;
+      c.focus({ preventScroll: true });
       if (this._tool === 'pan') return this.startPan(e);
       const v = this.viewAt(e.target);
-      if (!v) return;
-      if (this._tool === 'select') return this.startSelect(v, e);
-      e.preventDefault();
+      if (!v) {
+        if (this._tool === 'select') this.clearSelection();
+        return;
+      }
+      e.preventDefault(); // no native drag / DOM selection
+      if (this._tool === 'select' || MARKUP_TOOLS.has(this._tool)) return void this.startTextDrag(v, e);
       this.startTool(v, e);
     };
     c.addEventListener('pointerdown', onDown);
     this.cleanup.push(() => c.removeEventListener('pointerdown', onDown));
+    // keep the browser from starting its own selection inside the viewer
+    const onSelectStart = (e: Event) => e.preventDefault();
+    c.addEventListener('selectstart', onSelectStart);
+    this.cleanup.push(() => c.removeEventListener('selectstart', onSelectStart));
   }
 
   private startPan(e: PointerEvent): void {
@@ -697,20 +934,151 @@ export class PDFViewer {
     window.addEventListener('pointerup', up);
   }
 
-  /** Select tool: a click without drag selects an annotation under the cursor. */
-  private startSelect(v: PageView, e: PointerEvent): void {
+  /**
+   * Text selection by dragging (select tool) — also drives the text-markup tools, which turn the
+   * selection into highlight / underline / strikeout / squiggly annotations or a redaction.
+   * Double-click selects a word, triple-click a line, Shift+click extends.
+   */
+  private async startTextDrag(v: PageView, e: PointerEvent): Promise<void> {
+    const tool = this._tool;
+    const markup = MARKUP_TOOLS.has(tool);
+    if (!this.options.textSelection && !markup) {
+      // selection disabled: only annotation picking
+      const hit = await this.annotationAt(v, this.toPagePoint(v, e));
+      this.selectAnnotation(hit);
+      return;
+    }
+    const c = this.container;
     const sx = e.clientX, sy = e.clientY;
-    const up = async (ev: PointerEvent) => {
-      window.removeEventListener('pointerup', up);
-      if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 3) return;
-      const p = this.toPagePoint(v, ev);
-      v.annotations ??= await v.page.getAnnotations();
-      const hit = [...v.annotations]
-        .reverse()
-        .find((a) => !['link', 'widget', 'popup'].includes(a.type) && p.x >= a.rect.x && p.x <= a.rect.x + a.rect.width && p.y >= a.rect.y && p.y <= a.rect.y + a.rect.height);
-      this.selectAnnotation(hit ?? null);
+    const start = this.toPagePoint(v, e);
+    const layout = await this.ensureLayout(v);
+    const offset = hitOffset(layout, start);
+    const color = markup ? this.markupColor(tool) : undefined;
+
+    // multi-click: word / line
+    const lc = this.lastClick;
+    const now = performance.now();
+    lc.count = now - lc.t < 450 && Math.hypot(e.clientX - lc.x, e.clientY - lc.y) < 6 ? lc.count + 1 : 1;
+    Object.assign(lc, { t: now, x: e.clientX, y: e.clientY });
+    const clicks = lc.count > 3 ? 1 : lc.count;
+    if (!markup && clicks >= 2 && offset !== null) {
+      const ch = charAt(layout, start, 2);
+      const idx = ch >= 0 ? ch : Math.max(0, offset - 1);
+      const [s, en] = clicks === 2 ? wordRange(layout, idx) : lineRange(layout, idx);
+      this.setSelection({ anchor: { pageIndex: v.page.index, offset: s }, focus: { pageIndex: v.page.index, offset: en } });
+      return;
+    }
+
+    const extend = e.shiftKey && !markup && this.sel;
+    let anchor: TextPosition | null =
+      extend ? this.sel!.anchor : offset === null ? null : { pageIndex: v.page.index, offset };
+    let focus: TextPosition | null = anchor;
+    if (extend && offset !== null) focus = { pageIndex: v.page.index, offset };
+    if (!extend) this.setSelection(null, false);
+    if (extend && anchor && focus) this.setSelection({ anchor, focus });
+
+    let lastX = e.clientX, lastY = e.clientY;
+    let dragged = false;
+    let raf = 0;
+
+    const update = () => {
+      const pv = this.viewNear(lastX, lastY);
+      if (!pv) return;
+      if (!pv.layout) {
+        void this.ensureLayout(pv).then(update);
+        return;
+      }
+      const off = hitOffset(pv.layout, this.toPagePoint(pv, { clientX: lastX, clientY: lastY }));
+      if (off === null) return;
+      const pos = { pageIndex: pv.page.index, offset: off };
+      if (!anchor) anchor = pos;
+      focus = pos;
+      this.setSelection({ anchor, focus, color }, false);
     };
+
+    // auto-scroll when dragging near the container edges
+    const autoScroll = () => {
+      raf = 0;
+      const r = c.getBoundingClientRect();
+      const edge = 36;
+      let dy = 0;
+      if (lastY < r.top + edge) dy = -Math.ceil((r.top + edge - lastY) / 3);
+      else if (lastY > r.bottom - edge) dy = Math.ceil((lastY - (r.bottom - edge)) / 3);
+      if (dy) {
+        c.scrollTop += dy;
+        update();
+        raf = requestAnimationFrame(autoScroll);
+      }
+    };
+
+    const move = (ev: PointerEvent) => {
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!dragged && Math.hypot(lastX - sx, lastY - sy) < 3) return;
+      dragged = true;
+      update();
+      if (!raf) raf = requestAnimationFrame(autoScroll);
+    };
+    const up = async (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      if (raf) cancelAnimationFrame(raf);
+      lastX = ev.clientX;
+      lastY = ev.clientY;
+      if (!dragged) {
+        if (extend) return this.emitSelection();
+        // plain click: pick an annotation (select tool) and clear any text selection
+        this.setSelection(null);
+        if (tool === 'select') this.selectAnnotation(await this.annotationAt(v, start));
+        return;
+      }
+      update();
+      if (!markup) {
+        if (this.sel && anchor && focus && cmp(anchor, focus) === 0) this.setSelection(null);
+        else this.emitSelection();
+        return;
+      }
+      // markup tools: convert the selection into annotations / redactions, page by page
+      const selection = this.getSelection();
+      this.setSelection(null, false);
+      if (!selection) return;
+      try {
+        for (const r of selection.ranges) {
+          if (!r.rects.length) continue;
+          const page = this.views[r.pageIndex].page;
+          if (tool === 'redact') {
+            await page.redact(r.rects);
+            await this.refresh(r.pageIndex);
+            continue;
+          }
+          const style = this.toolStyle;
+          const anns = await page.highlight(r.rects, {
+            style: tool as 'highlight',
+            color: style.color,
+            opacity: style.opacity,
+            author: this.options.author,
+            contents: r.text,
+          });
+          await this.created(this.views[r.pageIndex], anns);
+        }
+      } catch (error) {
+        this.emit('error', { error });
+      }
+    };
+    window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+  }
+
+  private markupColor(tool: ViewerTool): string {
+    const c = this.toolStyle.color;
+    const base = c ? this.cssColor(c, '#ffd400') : tool === 'redact' ? '#000000' : tool === 'highlight' ? '#ffd400' : '#e53935';
+    // translucent preview of the tool colour
+    if (base.startsWith('#') && (base.length === 7 || base.length === 4)) {
+      const hex = base.length === 4 ? base.replace(/^#(.)(.)(.)$/, '#$1$1$2$2$3$3') : base;
+      const n = parseInt(hex.slice(1), 16);
+      return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${tool === 'redact' ? 0.5 : 0.45})`;
+    }
+    return base;
   }
 
   private async created(v: PageView, annotation: Annotation | Annotation[]): Promise<void> {
@@ -729,6 +1097,7 @@ export class PDFViewer {
     return typeof c === 'string' ? c : `rgb(${c.r},${c.g},${c.b})`;
   }
 
+  /** Drawing tools: ink, rect, ellipse, note, text, redact-area. */
   private startTool(v: PageView, e: PointerEvent): void {
     const tool = this._tool;
     const start = this.toPagePoint(v, e);
@@ -747,42 +1116,21 @@ export class PDFViewer {
           const a =
             tool === 'note'
               ? await page.addNote(start, text, { color: style.color, author })
-              : await page.addFreeText({ x: start.x, y: start.y, width: Math.max(80, text.length * (style.fontSize ?? 14) * 0.55), height: (style.fontSize ?? 14) * 1.6 }, text, {
-                  fontSize: style.fontSize,
-                  fontColor: style.color ?? '#000000',
-                });
+              : await page.addFreeText(
+                  { x: start.x, y: start.y, width: Math.max(80, text.length * (style.fontSize ?? 14) * 0.55), height: (style.fontSize ?? 14) * 1.6 },
+                  text,
+                  { fontSize: style.fontSize, fontColor: style.color ?? '#000000' },
+                );
           await this.created(v, a);
         })(),
       );
       return;
     }
 
-    const isMarkup = tool === 'highlight' || tool === 'underline' || tool === 'strikeout' || tool === 'squiggly' || tool === 'redact';
     const svg = this.svg(v);
-    let points: Point[] = [start];
+    const points: Point[] = [start];
     let current = start;
-    let range: TextRange | null = null;
-    let pending = false;
-    const draw = async () => {
-      const color = this.cssColor(style.color, tool === 'redact' ? '#000' : tool === 'highlight' ? '#ffd400' : '#e53935');
-      if (isMarkup) {
-        if (pending) return;
-        pending = true;
-        range = await page.getSelection(start, current);
-        pending = false;
-        svg.textContent = '';
-        for (const r of range?.rects ?? []) {
-          const rect = document.createElementNS(SVG_NS, 'rect');
-          rect.setAttribute('x', String(r.x * zoom));
-          rect.setAttribute('y', String(r.y * zoom));
-          rect.setAttribute('width', String(r.width * zoom));
-          rect.setAttribute('height', String(r.height * zoom));
-          rect.setAttribute('fill', color);
-          rect.setAttribute('fill-opacity', tool === 'redact' ? '0.5' : '0.4');
-          svg.appendChild(rect);
-        }
-        return;
-      }
+    const draw = () => {
       svg.textContent = '';
       const w = String((style.width ?? 2) * zoom);
       if (tool === 'ink') {
@@ -794,30 +1142,30 @@ export class PDFViewer {
         path.setAttribute('stroke-linecap', 'round');
         path.setAttribute('stroke-linejoin', 'round');
         svg.appendChild(path);
-      } else {
-        const r = rectOf(start, current);
-        const shape = document.createElementNS(SVG_NS, tool === 'ellipse' ? 'ellipse' : 'rect');
-        if (tool === 'ellipse') {
-          shape.setAttribute('cx', String((r.x + r.width / 2) * zoom));
-          shape.setAttribute('cy', String((r.y + r.height / 2) * zoom));
-          shape.setAttribute('rx', String((r.width / 2) * zoom));
-          shape.setAttribute('ry', String((r.height / 2) * zoom));
-        } else {
-          shape.setAttribute('x', String(r.x * zoom));
-          shape.setAttribute('y', String(r.y * zoom));
-          shape.setAttribute('width', String(r.width * zoom));
-          shape.setAttribute('height', String(r.height * zoom));
-        }
-        shape.setAttribute('fill', tool === 'redact-area' ? 'rgba(0,0,0,.45)' : 'none');
-        shape.setAttribute('stroke', this.cssColor(style.color, tool === 'redact-area' ? '#000' : '#e53935'));
-        shape.setAttribute('stroke-width', w);
-        svg.appendChild(shape);
+        return;
       }
+      const r = rectOf(start, current);
+      const shape = document.createElementNS(SVG_NS, tool === 'ellipse' ? 'ellipse' : 'rect');
+      if (tool === 'ellipse') {
+        shape.setAttribute('cx', String((r.x + r.width / 2) * zoom));
+        shape.setAttribute('cy', String((r.y + r.height / 2) * zoom));
+        shape.setAttribute('rx', String((r.width / 2) * zoom));
+        shape.setAttribute('ry', String((r.height / 2) * zoom));
+      } else {
+        shape.setAttribute('x', String(r.x * zoom));
+        shape.setAttribute('y', String(r.y * zoom));
+        shape.setAttribute('width', String(r.width * zoom));
+        shape.setAttribute('height', String(r.height * zoom));
+      }
+      shape.setAttribute('fill', tool === 'redact-area' ? 'rgba(0,0,0,.45)' : 'none');
+      shape.setAttribute('stroke', this.cssColor(style.color, tool === 'redact-area' ? '#000' : '#e53935'));
+      shape.setAttribute('stroke-width', w);
+      svg.appendChild(shape);
     };
     const move = (ev: PointerEvent) => {
       current = this.toPagePoint(v, ev);
       if (tool === 'ink') points.push(current);
-      void draw();
+      draw();
     };
     const up = (ev: PointerEvent) => {
       window.removeEventListener('pointermove', move);
@@ -826,17 +1174,7 @@ export class PDFViewer {
       run(
         (async () => {
           try {
-            if (isMarkup) {
-              const sel = await page.getSelection(start, current);
-              if (!sel || !sel.rects.length || Math.hypot(current.x - start.x, current.y - start.y) < 2) return;
-              if (tool === 'redact') {
-                await page.redact(sel.rects);
-                await this.refresh(page.index);
-                return;
-              }
-              const anns = await page.highlight(sel.rects, { style: tool, color: style.color, opacity: style.opacity, author, contents: sel.text });
-              await this.created(v, anns);
-            } else if (tool === 'ink') {
+            if (tool === 'ink') {
               if (points.length < 2) return;
               await this.created(v, await page.addInk([simplify(points, 0.4 / zoom)], { color: style.color, width: style.width, opacity: style.opacity }));
             } else {
@@ -858,7 +1196,6 @@ export class PDFViewer {
     };
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
-    points = [start];
   }
 
   // ------------------------------------------------------------------ teardown
