@@ -12,7 +12,7 @@ system, error model, threading model, and known limitations. The
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ PDFViewer (DOM)      thumbnails · text layer · tools · search │
+│ PDFViewer (DOM)   canvas pages · canvas selection · tools     │
 ├──────────────────────────────────────────────────────────────┤
 │ PDF · PDFDocument · PDFPage      async, plain-data API         │
 ├───────────────────────────────┬──────────────────────────────┤
@@ -244,12 +244,12 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `getTextLayout()` | `Promise<TextLayout>` — `{ text, chars: TextChar[], lines: TextLine[] }` |
 | `getCharIndexAt(point, tolerance = 4)` | `Promise<number>` (−1 if none) |
 | `getTextRange(start, length)` | `Promise<TextRange>` |
-| `getSelection(from, to)` | `Promise<TextRange \| null>` — drag selection between two points |
+| `getSelection(from, to)` | `Promise<TextRange \| null>` — caret-accurate selection between two points (same algorithm as the viewer) |
 | `getTextInRect(rect)` | `Promise<string>` — marquee selection |
 | `search(query, SearchOptions)` | `Promise<SearchMatch[]>` |
 | `getLinks()` | `Promise<PageLink[]>` — link annotations + URLs detected in text |
 
-* `TextChar` = `{ text, rect, fontSize, angle, generated }` (`generated` = synthesized space/line break).
+* `TextChar` = `{ text, rect, fontSize, angle, generated, hyphen? }` (`generated` = synthesized space/line break; `hyphen` = end-of-line word break).
 * `TextLine` = `{ text, start, end, rect, fontSize, words: TextWord[] }`; `TextWord` = `{ text, start, end, rect }`.
 * `TextRange` = `{ pageIndex, start, length, text, rects }` — one rect per line fragment.
 * `SearchOptions` = `{ matchCase?, wholeWord?, contextLength? = 30, limit? }`.
@@ -349,7 +349,8 @@ new PDFViewer(container: HTMLElement, options?: ViewerOptions)
 |---|---|---|
 | `zoom` | `'fit-width'` | number, `'fit-width'`, `'fit-page'` |
 | `gap` | `16` | px between pages |
-| `textLayer` | `true` | transparent text for native selection / copy / find |
+| `textSelection` | `true` | glyph-accurate text selection drawn on canvas (see 7.1) |
+| `selectionColor` | `rgba(0,110,255,.32)` | multiplied onto the page so text stays crisp |
 | `maxPixelRatio` | `2` | cap on `devicePixelRatio` |
 | `overscan` | `1` | viewport heights pre-rendered |
 | `author` | | author of created annotations |
@@ -364,19 +365,47 @@ new PDFViewer(container: HTMLElement, options?: ViewerOptions)
 | `goToPage(index, point?)`, `nextPage()`, `prevPage()` | |
 | `find(query, opts)`, `findNext()`, `findPrevious()`, `clearFind()` | |
 | `setTool(tool, style?)`, `toolStyle` | tools: `select pan highlight underline strikeout squiggly ink rect ellipse note text redact redact-area` |
-| `getSelectedText()` | native selection |
+| `getSelection()` | `ViewerSelection \| null` — `{ text, ranges: { pageIndex, start, end, text, rects }[] }` |
+| `getSelectedText()`, `copySelection()` | selected text / write it to the clipboard |
+| `selectText(pageIndex, start, end)`, `selectAll(pageIndex?)`, `clearSelection()` | programmatic selection |
 | `selectAnnotation(a)`, `deleteSelectedAnnotation()` | Delete/Backspace removes the selection |
 | `refresh(pageIndex?)` | re-render after editing through the document API |
 | `reload()` | rebuild after page add/remove/move/rotate |
 | `on(event, handler)` / `off` | returns an unsubscribe function |
 | `destroy()` | |
 
-Events: `load`, `pagechange`, `zoomchange`, `toolchange`, `selectionchange`,
+Events: `load`, `pagechange`, `zoomchange`, `toolchange`, `selectionchange` (`{ text, pageIndex, selection }`),
 `annotationcreate`, `annotationselect`, `annotationremove`, `searchchange`,
 `pagerender`, `error`.
 
 Styling: the viewer injects one `<style>` (`VIEWER_CSS`); override `--xpdf-bg`,
 `--xpdf-gap` or any `.xpdf-*` class.
+
+### 7.1 Text selection model
+
+The viewer has **no DOM text layer**. Text selection works like this:
+
+1. **Geometry.** For each visible page, `page.getTextLayout()` is fetched once. It holds PDFium's own glyph boxes,
+   the same data used to render, so selection can't drift from the glyphs.
+2. **Hit-testing** (`hitOffset`) picks the nearest line. Within that line it returns the caret boundary between the
+   two glyphs whose centres surround the pointer, projected onto the line's reading direction. This means it also
+   works for rotated and vertical text.
+3. **Drawing.** The selection is painted on a per-page overlay `<canvas>` (`.xpdf-highlight`, `mix-blend-mode: multiply`).
+   There is one band per line, stretched to the line height, and the bands are filled as a single path so they never
+   double-paint.
+4. **Interaction.**
+   - Drag to select, across pages, with auto-scroll near the edges.
+   - Double-click selects a word, triple-click a line, Shift+click extends the selection.
+   - The pointer becomes an I-beam over text.
+   - Ctrl/⌘+A selects the current page. Ctrl/⌘+C copies (`copy` event) and Esc clears.
+5. **Text.** Copied text uses `\n` between lines. End-of-line hyphens are removed when the selection continues on the
+   next line (`com-` + `pile` → `compile`).
+
+Markup tools (`highlight`, `underline`, `strikeout`, `squiggly`, `redact`) use the same mechanism. They preview in the
+tool colour and turn each page's range into an annotation (or a redaction) on release.
+
+The helpers `hitOffset`, `charAt`, `isOverText`, `rangeRects`, `rangeText`, `wordRange` and `lineRange` are exported,
+so a custom UI can reuse the same geometry on top of `getTextLayout()`.
 
 ## 8. Threading
 

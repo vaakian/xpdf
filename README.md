@@ -82,7 +82,7 @@ await viewer.find('revenue');                        // highlights every match, 
 viewer.on('annotationcreate', ({ annotation }) => console.log(annotation));
 ```
 
-The viewer virtualizes rendering and builds a transparent text layer, so native selection, copy and Ctrl+F all work. It also handles links, zoom (including Ctrl/⌘ + wheel) and annotation selection and deletion.
+The viewer virtualizes rendering. Text selection is computed from PDFium's own glyph boxes and drawn directly on canvas; there is no invisible DOM text layer, so selection never drifts from the glyphs. It supports drag (across pages), double- and triple-click, Shift+click, Ctrl/⌘+C and Ctrl/⌘+A. The viewer also handles links, zoom (including Ctrl/⌘ + wheel) and annotation selection and deletion.
 
 ## Use a Web Worker (recommended for apps)
 
@@ -110,7 +110,7 @@ await PDF.init({ wasmUrl });                             // or PDF.useWorker(wor
 | Area | What you get |
 |---|---|
 | Rendering | Any scale or DPI, fit to size, tiles (`region`), extra rotation, transparent background, grayscale, print mode, PNG/Blob/canvas output |
-| Text | Plain text; char/word/line geometry; hit-testing; drag and marquee selection; text-in-rect |
+| Text | Plain text; char/word/line geometry; caret-accurate hit-testing; drag/word/line selection drawn on canvas; text-in-rect; dehyphenated copy |
 | Search | Case and whole-word options, per-line highlight rects, context snippets, incremental document search |
 | Navigation | Outline read/write, links (annotations plus URLs detected in text), page labels |
 | Annotations | Highlight, underline, strikeout, squiggly, note, free text, ink, rectangle, ellipse, line/arrow, polygon, polyline, stamp (named or image), link, caret, redact. Full create/read/update/delete with appearance streams; flatten |

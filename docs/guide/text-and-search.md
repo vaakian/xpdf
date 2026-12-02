@@ -18,7 +18,21 @@ for (const line of layout.lines) {
 layout.chars[42]; // { text, rect, fontSize, angle, generated }
 ```
 
-Rects are in page space, so a text layer is just `left = rect.x * zoom`.
+Rects are in page space: multiply by your zoom to draw them.
+
+### Building your own selection UI
+
+The viewer's glyph-accurate helpers are exported:
+
+```ts
+import { hitOffset, rangeRects, rangeText, wordRange } from 'xpdfjs';
+
+const a = hitOffset(layout, downPoint)!;   // caret between glyphs
+const b = hitOffset(layout, movePoint)!;
+const [s, e] = [Math.min(a, b), Math.max(a, b)];
+for (const r of rangeRects(layout, s, e)) ctx.fillRect(r.x * zoom, r.y * zoom, r.width * zoom, r.height * zoom);
+copy(rangeText(layout, s, e));             // de-hyphenated, \n between lines
+```
 
 ## Selection
 

@@ -44,9 +44,29 @@ viewer.setTool('highlight', { color: '#ffd400' });
 viewer.on('annotationcreate', ({ annotation }) => save(annotation));
 ```
 
-With the `select` tool, users select text natively, and clicking an annotation
-selects it (Delete removes it). `viewer.getSelectedText()` returns the current
-selection.
+## Text selection
+
+Selection is computed from PDFium's glyph boxes and drawn on a canvas overlay. There is no invisible DOM
+text layer, so the highlight always sits exactly on the glyphs, at any zoom and on rotated pages.
+
+| Gesture | Result |
+|---|---|
+| drag | select (works across pages; auto-scrolls at the edges) |
+| double-click / triple-click | word / line |
+| Shift+click | extend the selection |
+| Ctrl/⌘+C · Ctrl/⌘+A · Esc | copy · select page · clear |
+
+```ts
+viewer.on('selectionchange', ({ text, selection }) => console.log(text, selection?.ranges));
+viewer.getSelectedText();
+await viewer.copySelection();
+await viewer.selectText(match.pageIndex, match.start, match.start + match.length);
+viewer.clearSelection();
+
+new PDFViewer(el, { selectionColor: 'rgba(255, 120, 0, .35)' });   // or textSelection: false
+```
+
+Clicking an annotation (without dragging) selects it, and Delete removes it.
 
 ## Editing through the document API
 
