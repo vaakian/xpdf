@@ -1,5 +1,6 @@
 import type { AsyncEngine } from '../engine';
 import type { PDFDocument } from './document';
+import { PDFError } from './errors';
 import type {
   AddTextOptions,
   DrawOptions,
@@ -11,6 +12,9 @@ import type {
   AnnotationPatch,
   ColorInput,
   FormField,
+  FormFieldInput,
+  PageObjectPatch,
+  StructureElement,
   NoteIcon,
   StampName,
   PageBoxName,
@@ -87,7 +91,7 @@ export class PDFPage {
   /** @internal */
   _check(): void {
     this.document._check();
-    if (this._deleted) throw new Error('Page has been deleted');
+    if (this._deleted) throw new PDFError('PAGE', 'Page has been deleted');
   }
 
   /** @internal Refresh cached size/rotation after an edit. */
@@ -127,8 +131,17 @@ export class PDFPage {
     return img;
   }
 
-  /** Render to a `Blob` (browser) — PNG encoded. */
-  async toBlob(options: RenderOptions = {}): Promise<Blob> {
+  /** Render to an image `Blob`: PNG everywhere; JPEG and WebP in browsers. */
+  async toBlob(options: RenderOptions & { type?: 'image/png' | 'image/jpeg' | 'image/webp'; quality?: number } = {}): Promise<Blob> {
+    const { type = 'image/png', quality } = options;
+    if (type !== 'image/png') {
+      if (typeof document === 'undefined') throw new PDFError('UNSUPPORTED', `${type} output needs a browser`);
+      const canvas = document.createElement('canvas');
+      await this.renderToCanvas(canvas, options);
+      const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, type, quality));
+      if (!blob) throw new PDFError('OPERATION_FAILED', `Failed to encode ${type}`);
+      return blob;
+    }
     const png = await this.toPNG(options);
     return new Blob([png as BlobPart], { type: 'image/png' });
   }
@@ -177,6 +190,15 @@ export class PDFPage {
     return this.engine.searchPage(this.docId, this.index, query, options);
   }
 
+  /**
+   * Logical structure of a tagged PDF (headings, paragraphs, tables, figures with alt text) in reading order.
+   * Empty when the document is not tagged.
+   */
+  getStructure(): Promise<StructureElement[]> {
+    this._check();
+    return this.engine.getStructure(this.docId, this.index);
+  }
+
   /** Hyperlinks: link annotations plus URLs detected in the text. */
   getLinks(): Promise<PageLink[]> {
     this._check();
@@ -195,6 +217,18 @@ export class PDFPage {
   getAnnotation(id: string): Promise<Annotation> {
     this._check();
     return this.engine.getAnnotation(this.docId, this.index, id);
+  }
+
+  /** Render a single annotation on a transparent background. `rect` is the area the image covers. */
+  renderAnnotation(id: string, options: { scale?: number } = {}): Promise<RenderedImage & { rect: Rect }> {
+    this._check();
+    return this.engine.renderAnnotation(this.docId, this.index, id, options.scale ?? 1);
+  }
+
+  /** The annotation's artwork as a single-page vector PDF (usable as a stamp `image`), or `null` if it has none. */
+  getAnnotationAppearance(id: string): Promise<Uint8Array | null> {
+    this._check();
+    return this.engine.getAnnotationAppearance(this.docId, this.index, id);
   }
 
   /** Create any kind of annotation. Returns it as stored in the document. */
@@ -254,6 +288,12 @@ export class PDFPage {
     return this.addAnnotation({ type: 'note', point, contents: text, ...options });
   }
 
+  /** Reply to an annotation. Replies form a thread (`annotation.inReplyTo`) and are not drawn on the page. */
+  async reply(to: string | Annotation, text: string, options: { author?: string } = {}): Promise<Annotation> {
+    const parent = typeof to === 'string' ? await this.getAnnotation(to) : to;
+    return this.addAnnotation({ type: 'note', point: { x: parent.rect.x, y: parent.rect.y }, contents: text, inReplyTo: parent.id, ...options });
+  }
+
   /** Add a text box. */
   addFreeText(
     rect: Rect,
@@ -290,7 +330,7 @@ export class PDFPage {
     });
   }
 
-  /** Add a stamp — a standard one (`Approved`, `Draft`, …) or a PNG/JPEG image. */
+  /** Add a stamp — a standard one (`Approved`, `Draft`, …) or your own PNG, JPEG or single-page PDF artwork. */
   addStamp(rect: Rect, stamp: StampName | Uint8Array = 'Approved'): Promise<Annotation> {
     return this.addAnnotation(typeof stamp === 'string' ? { type: 'stamp', rect, icon: stamp } : { type: 'stamp', rect, image: stamp });
   }
@@ -337,8 +377,17 @@ export class PDFPage {
 
   // ------------------------------------------------------------------ forms
 
-  /** Add a text field or checkbox on this page. */
-  addFormField(input: { type: 'text' | 'checkbox'; name: string; rect: Rect; value?: string | boolean; fontSize?: number }): Promise<FormField> {
+  /** Form fields that have a widget on this page. */
+  getFormFields(): Promise<FormField[]> {
+    this._check();
+    return this.engine.getFormFields(this.docId, this.index);
+  }
+
+  /**
+   * Add a form field: `text`, `checkbox`, `radio`, `combobox` or `listbox`.
+   * @example await page.addFormField({ type: 'combobox', name: 'plan', rect, options: ['Free', 'Pro'], value: 'Pro' });
+   */
+  addFormField(input: FormFieldInput): Promise<FormField> {
     this._check();
     return this.engine.addFormField(this.docId, this.index, input);
   }
@@ -363,6 +412,12 @@ export class PDFPage {
     return this.engine.moveObject(this.docId, this.index, objectIndex, dx, dy);
   }
 
+  /** Move, scale or recolour a content object. */
+  updateObject(objectIndex: number, patch: PageObjectPatch): Promise<void> {
+    this._check();
+    return this.engine.updateObject(this.docId, this.index, objectIndex, patch);
+  }
+
   /** Decode an image object to RGBA pixels. */
   extractImage(objectIndex: number): Promise<RenderedImage> {
     this._check();
@@ -378,7 +433,7 @@ export class PDFPage {
   }
 
   /**
-   * Draw text into the page content. Multi-line strings are supported.
+   * Draw text into the page content. Multi-line strings are supported; `maxWidth` wraps and `align` aligns.
    * Use `doc.loadFont(ttfBytes)` for non-Latin scripts.
    * @example await page.addText('Hello', { x: 72, y: 72, fontSize: 24, color: 'navy' });
    */
@@ -441,6 +496,15 @@ export class PDFPage {
     return this.engine.replaceText(this.docId, this.index, search, replacement, options);
   }
 
+  /**
+   * Rewrite a character range of {@link getTextLayout} in place (same rules as {@link replaceText}).
+   * An empty string deletes the text.
+   */
+  replaceTextRange(range: { start: number; length: number }, replacement: string, options: { fallbackFont?: StandardFont | number } = {}): Promise<ReplaceTextResult> {
+    this._check();
+    return this.engine.replaceTextRange(this.docId, this.index, range.start, range.length, replacement, options);
+  }
+
   // ------------------------------------------------------------------ structure
 
   /** Set the page's absolute rotation. */
@@ -478,6 +542,14 @@ export class PDFPage {
     this._check();
     await this.engine.setPageBox(this.docId, this.index, box, value);
     await this._refresh();
+  }
+
+  /** Crop the page to an area given in page space. Content outside is hidden, not removed (use {@link redact} for that). */
+  async crop(rect: Rect): Promise<void> {
+    const a = await this.toPdfPoint({ x: rect.x, y: rect.y });
+    const b = await this.toPdfPoint({ x: rect.x + rect.width, y: rect.y + rect.height });
+    if (!(rect.width > 0 && rect.height > 0)) throw new PDFError('INVALID_ARGUMENT', 'Crop area must not be empty');
+    await this.setBox('crop', { left: Math.min(a.x, b.x), right: Math.max(a.x, b.x), bottom: Math.min(a.y, b.y), top: Math.max(a.y, b.y) });
   }
 
   /** Convert a point from page space (top-left origin) into raw PDF user space. */

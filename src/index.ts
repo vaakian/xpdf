@@ -1,7 +1,8 @@
 export { PDF, type InitOptions } from './core/pdf';
-export { PDFDocument, PageSizes, type AddPageOptions, type ImportPagesOptions, type PageRef } from './core/document';
+export { PDFDocument, PageSizes, type AddPageOptions, type ImportPagesOptions, type PageRef, type DocumentSnapshot } from './core/document';
 export { PDFPage } from './core/page';
 export { PDFError, type PDFErrorCode } from './core/errors';
+export { annotationToInput } from './core/annotation-io';
 export { parseColor, toHex } from './core/color';
 export type { WasmOptions } from './engine/loader';
 /** URL of the PDFium wasm binary on jsDelivr that matches the bundled glue code. */

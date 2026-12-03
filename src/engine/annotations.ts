@@ -9,7 +9,9 @@ import type {
   AnnotationPatch,
   AnnotationType,
   FormField,
+  FormFieldInput,
   FormFieldType,
+  RenderedImage,
   LineEnding,
   Point,
   Rect,
@@ -180,6 +182,56 @@ export class AnnotationEngine extends TextEngine {
     return this.withAnnot(docId, index, id, (a) => this.readAnnot(docId, index, a));
   }
 
+  /** Render one annotation's appearance on a transparent background (bitmap covers `rect`, see return value). */
+  renderAnnotation(docId: number, index: number, id: string, scale = 1): RenderedImage & { rect: Rect } {
+    return this.withAnnot(docId, index, id, (a, pagePtr) => {
+      const { rect } = this.readAnnot(docId, index, a);
+      const width = Math.max(1, Math.ceil(rect.width * scale));
+      const height = Math.max(1, Math.ceil(rect.height * scale));
+      if (!(scale > 0) || width * height > 8192 * 8192) throw new PDFError('INVALID_ARGUMENT', `Invalid render scale ${scale}`);
+      const size = width * height * 4;
+      return this.mem.scratch(size, (buf) => {
+        const bmp = this.m.FPDFBitmap_CreateEx(width, height, 4, buf, width * 4);
+        try {
+          this.m.FPDFBitmap_FillRect(bmp, 0, 0, width, height, 0);
+          // PDFium applies the page transform itself; the matrix maps page space to the bitmap
+          const M = [scale, 0, 0, scale, -rect.x * scale, -rect.y * scale];
+          this.mem.withFloats(M, (m) => this.m.EPDF_RenderAnnotBitmap(bmp, pagePtr, a, 0, m, 0x10));
+          return { width, height, rect, data: new Uint8ClampedArray(this.mem.copyOut(buf, size).buffer) };
+        } finally {
+          this.m.FPDFBitmap_Destroy(bmp);
+        }
+      });
+    });
+  }
+
+  /** The annotation's artwork as a single-page (vector) PDF, or null when it has no appearance. */
+  getAnnotationAppearance(docId: number, index: number, id: string): Uint8Array | null {
+    const ptr = this.withAnnot(docId, index, id, (a) => this.m.EPDFAnnot_ExportAppearanceAsDocument(a));
+    if (!ptr) return null;
+    const tmp = this.adopt(ptr);
+    try {
+      return this.save(tmp);
+    } finally {
+      this.closeDocument(tmp);
+    }
+  }
+
+  protected override hideAnnots(docId: number, index: number, ids: string[]): () => void {
+    const p = this.page(docId, index);
+    const saved: [string, number][] = [];
+    const setFlags = (id: string, fn: (flags: number) => number) => {
+      const a = this.findAnnot(p.ptr, id);
+      if (!a) return;
+      const f = this.m.FPDFAnnot_GetFlags(a);
+      saved.push([id, f]);
+      this.m.FPDFAnnot_SetFlags(a, fn(f));
+      this.m.FPDFPage_CloseAnnot(a);
+    };
+    ids.forEach((id) => setFlags(id, (f) => f | FLAG_BITS.hidden));
+    return () => saved.splice(0).forEach(([id, f]) => setFlags(id, () => f));
+  }
+
   protected readAnnot(docId: number, index: number, a: number): Annotation {
     const d = this.doc(docId);
     const { toPage } = this.pageMatrix(docId, index);
@@ -200,7 +252,10 @@ export class AnnotationEngine extends TextEngine {
     if (color) ann.color = color;
     const fill = this.getColor(a, COLOR.interior);
     if (fill) ann.fillColor = fill;
-    const border = this.mem.scratch(12, (b) => (this.m.FPDFAnnot_GetBorder(a, b, b + 4, b + 8) ? this.mem.getF32(b + 8) : undefined));
+    const border = this.mem.scratch(12, (b) => {
+      if (this.m.EPDFAnnot_GetBorderStyle(a, b) > 0) return this.mem.getF32(b);
+      return this.m.FPDFAnnot_GetBorder(a, b, b + 4, b + 8) ? this.mem.getF32(b + 8) : undefined;
+    });
     if (border !== undefined) ann.borderWidth = r3(border);
     const contents = this.getStr(a, 'Contents');
     if (contents) ann.contents = contents;
@@ -246,6 +301,24 @@ export class AnnotationEngine extends TextEngine {
     if (type === 'polygon' || type === 'polyline') {
       const cnt = this.m.FPDFAnnot_GetVertices(a, 0, 0);
       if (cnt) ann.vertices = this.mem.scratch(cnt * 8, (b) => (this.m.FPDFAnnot_GetVertices(a, b, cnt), this.readPoints(docId, index, b, cnt)));
+    }
+    if (type === 'line' || type === 'polyline') {
+      this.mem.scratch(8, (b) => {
+        if (!this.m.EPDFAnnot_GetLineEndings(a, b, b + 4)) return;
+        const le = [LINE_ENDINGS[this.mem.getI32(b)] ?? 'None', LINE_ENDINGS[this.mem.getI32(b + 4)] ?? 'None'] as [LineEnding, LineEnding];
+        if (le.some((e) => e !== 'None')) ann.lineEndings = le;
+      });
+    }
+    if (type === 'redact') {
+      const overlay = this.mem.readWideString((b, l) => this.m.EPDFAnnot_GetOverlayText(a, b, l));
+      if (overlay) ann.overlayText = overlay;
+    }
+    if (this.m.FPDFAnnot_HasKey(a, 'IRT')) {
+      const parent = this.m.FPDFAnnot_GetLinkedAnnot(a, 'IRT');
+      if (parent) {
+        ann.inReplyTo = this.getStr(parent, 'NM') || `#${this.m.EPDFAnnot_GetObjectNumber(parent)}`;
+        this.m.FPDFPage_CloseAnnot(parent);
+      }
     }
     if (type === 'freetext') {
       this.mem.scratch(20, (b) => {
@@ -300,6 +373,15 @@ export class AnnotationEngine extends TextEngine {
       this.setFlags(a, input.flags ?? {}, 4 /* print */);
       if (input.opacity !== undefined) this.m.EPDFAnnot_SetOpacity(a, Math.round(Math.max(0, Math.min(1, input.opacity)) * 255));
       let skipAppearance = false;
+      if (input.inReplyTo) {
+        const parent = this.findAnnot(p.ptr, input.inReplyTo);
+        if (!parent) throw new PDFError('NOT_FOUND', `Annotation "${input.inReplyTo}" not found on page ${index}`);
+        const linked = this.m.EPDFAnnot_SetLinkedAnnot(a, 'IRT', parent);
+        this.m.FPDFPage_CloseAnnot(parent);
+        if (!linked) throw new PDFError('OPERATION_FAILED', 'Failed to link reply');
+        // replies live in the comment thread, not on the page (same flags as Acrobat)
+        this.setFlags(a, { hidden: true, print: true, noZoom: true, noRotate: true, ...input.flags });
+      }
 
       switch (input.type) {
         case 'highlight':
@@ -334,7 +416,7 @@ export class AnnotationEngine extends TextEngine {
           this.m.EPDFAnnot_SetDefaultAppearance(a, 4 /* Helvetica */, input.fontSize ?? 12, fc.r, fc.g, fc.b);
           this.m.EPDFAnnot_SetTextAlignment(a, ['left', 'center', 'right'].indexOf(input.textAlign ?? 'left'));
           this.m.EPDFAnnot_SetBorderStyle(a, 1, input.borderWidth ?? 0);
-          if (input.color) this.setColor(a, COLOR.interior, input.color);
+          if (input.color) this.setColor(a, COLOR.stroke, input.color); // /C is the background of text boxes
           break;
         }
         case 'square':
@@ -386,7 +468,10 @@ export class AnnotationEngine extends TextEngine {
           this.setRect(docId, index, a, input.rect);
           this.m.EPDFAnnot_SetName(a, Math.max(0, NAMES.indexOf(input.icon ?? 'Draft')));
           if (input.color) this.setColor(a, COLOR.stroke, input.color);
-          if (input.image) {
+          if (input.image && isPdf(input.image)) {
+            this.setAppearanceFromPdf(a, input.image);
+            skipAppearance = true;
+          } else if (input.image) {
             this.appendImage(docId, index, p.ptr, a, input.rect, input.image);
             skipAppearance = true;
           } else {
@@ -429,12 +514,22 @@ export class AnnotationEngine extends TextEngine {
     }
   }
 
+  private setAppearanceFromPdf(annot: number, bytes: Uint8Array): void {
+    const tmp = this.openDocument(bytes);
+    try {
+      if (!this.m.EPDFAnnot_SetAppearanceFromPage(annot, this.doc(tmp).ptr, 0)) throw new PDFError('OPERATION_FAILED', 'Failed to set stamp artwork');
+      this.m.EPDFAnnot_UpdateAppearanceToRect(annot, 2 /* stretch */); // also finishes the resource wrapping
+    } finally {
+      this.closeDocument(tmp);
+    }
+  }
+
   private appendImage(docId: number, index: number, pagePtr: number, annot: number, rect: Rect, bytes: Uint8Array): void {
     const d = this.doc(docId);
     const obj = this.m.FPDFPageObj_NewImageObj(d.ptr);
     const isPng = bytes[0] === 0x89 && bytes[1] === 0x50;
     const isJpeg = bytes[0] === 0xff && bytes[1] === 0xd8;
-    if (!isPng && !isJpeg) throw new PDFError('INVALID_ARGUMENT', 'Stamp image must be PNG or JPEG');
+    if (!isPng && !isJpeg) throw new PDFError('INVALID_ARGUMENT', 'Stamp image must be PNG, JPEG or PDF');
     const ptr = this.mem.copyIn(bytes);
     try {
       const ok = isPng
@@ -459,8 +554,8 @@ export class AnnotationEngine extends TextEngine {
 
   updateAnnotation(docId: number, index: number, id: string, patch: AnnotationPatch): Annotation {
     const current = this.getAnnotation(docId, index, id);
-    if ((patch.rects && MARKUP.has(current.type)) || (patch.inkList && current.type === 'ink')) {
-      // Geometry lists cannot be shrunk in place: recreate the annotation with the same id.
+    if (patch.rects && MARKUP.has(current.type) && patch.rects.length < (current.rects?.length ?? 0)) {
+      // Quad lists cannot be shrunk in place: recreate the annotation with the same id.
       const input = this.toInput(current, patch);
       this.removeAnnotation(docId, index, id);
       return this.addAnnotation(docId, index, input);
@@ -480,23 +575,57 @@ export class AnnotationEngine extends TextEngine {
         const fc = parseColor(patch.fontColor ?? current.fontColor ?? '#000000');
         this.m.EPDFAnnot_SetDefaultAppearance(a, 4, patch.fontSize ?? current.fontSize ?? 12, fc.r, fc.g, fc.b);
       }
-      if (patch.rect) {
-        if (current.rects && MARKUP.has(current.type)) {
-          // translate quads together with the rect
-          const dx = patch.rect.x - current.rect.x;
-          const dy = patch.rect.y - current.rect.y;
-          this.setQuads(docId, index, a, current.rects.map((r) => ({ ...r, x: r.x + dx, y: r.y + dy })));
-        }
-        this.setRect(docId, index, a, patch.rect);
-      }
+      if (patch.textAlign) this.m.EPDFAnnot_SetTextAlignment(a, ['left', 'center', 'right'].indexOf(patch.textAlign));
+      if (patch.lineEndings) this.m.EPDFAnnot_SetLineEndings(a, LINE_ENDINGS.indexOf(patch.lineEndings[0]), LINE_ENDINGS.indexOf(patch.lineEndings[1]));
+      this.updateGeometry(docId, index, a, current, patch);
       this.setStr(a, 'M', pdfDate());
-      if (current.type !== 'link' && !(current.type === 'stamp' && this.m.FPDFAnnot_GetObjectCount(a) > 0)) {
-        this.m.EPDFAnnot_GenerateAppearance(a);
-      }
+      if (current.type === 'stamp') {
+        if (patch.rect) this.m.EPDFAnnot_UpdateAppearanceToRect(a, 2 /* stretch */);
+      } else if (current.type !== 'link' && !current.inReplyTo) this.m.EPDFAnnot_GenerateAppearance(a);
       return this.readAnnot(docId, index, a);
     });
     this.invalidatePage(docId, index);
     return res;
+  }
+
+  /** Apply rect / point changes. Changing `rect` of a shape defined by points moves and scales the points. */
+  private updateGeometry(docId: number, index: number, a: number, current: Annotation, patch: AnnotationPatch): void {
+    const { rect: from, type } = current;
+    const to = patch.rect;
+    const sx = to && from.width > 0 ? to.width / from.width : 1;
+    const sy = to && from.height > 0 ? to.height / from.height : 1;
+    const map = (p: Point): Point => (to ? { x: to.x + (p.x - from.x) * sx, y: to.y + (p.y - from.y) * sy } : p);
+    const w = patch.borderWidth ?? current.borderWidth ?? 2;
+
+    if (MARKUP.has(type)) {
+      const rects = patch.rects ?? (to && current.rects?.map((r) => ({ ...r, x: r.x + to.x - from.x, y: r.y + to.y - from.y })));
+      if (!rects) return;
+      this.setQuads(docId, index, a, rects);
+      this.setRect(docId, index, a, this.boundsOf(rects));
+      return;
+    }
+    if (type === 'ink' && (patch.inkList || to)) {
+      const strokes = patch.inkList ?? (current.inkList ?? []).map((s) => s.map(map));
+      if (!strokes.flat().length) throw new PDFError('INVALID_ARGUMENT', 'inkList must not be empty');
+      this.m.FPDFAnnot_RemoveInkList(a);
+      for (const stroke of strokes) this.mem.withFloats(this.userPoints(docId, index, stroke), (b) => this.m.FPDFAnnot_AddInkStroke(a, b, stroke.length));
+      this.setRect(docId, index, a, patch.inkList ? this.boundsOfPoints(strokes.flat(), w + 2) : to!);
+      return;
+    }
+    if (type === 'line' && current.line && (patch.line || to)) {
+      const pts = patch.line ? [patch.line.start, patch.line.end] : [map(current.line.start), map(current.line.end)];
+      this.mem.withFloats(this.userPoints(docId, index, pts), (b) => this.m.EPDFAnnot_SetLine(a, b, b + 8));
+      this.setRect(docId, index, a, this.boundsOfPoints(pts, w * 4 + 2));
+      return;
+    }
+    if ((type === 'polygon' || type === 'polyline') && (patch.vertices || to)) {
+      const pts = patch.vertices ?? (current.vertices ?? []).map(map);
+      if (pts.length < 2) throw new PDFError('INVALID_ARGUMENT', 'At least two vertices are required');
+      this.mem.withFloats(this.userPoints(docId, index, pts), (b) => this.m.EPDFAnnot_SetVertices(a, b, pts.length));
+      this.setRect(docId, index, a, this.boundsOfPoints(pts, w + 2));
+      return;
+    }
+    if (to) this.setRect(docId, index, a, to);
   }
 
   private toInput(a: Annotation, patch: AnnotationPatch): AnnotationInput {
@@ -509,7 +638,6 @@ export class AnnotationEngine extends TextEngine {
       subject: patch.subject ?? a.subject,
       flags: { ...a.flags, ...patch.flags },
     };
-    if (a.type === 'ink') return { ...base, type: 'ink', inkList: patch.inkList ?? a.inkList ?? [], borderWidth: patch.borderWidth ?? a.borderWidth };
     if (a.type === 'redact') return { ...base, type: 'redact', rects: patch.rects ?? a.rects ?? [], fillColor: patch.fillColor ?? a.fillColor };
     return { ...base, type: a.type as 'highlight', rects: patch.rects ?? a.rects ?? [] };
   }
@@ -570,13 +698,15 @@ export class AnnotationEngine extends TextEngine {
 
   // ---------------------------------------------------------------- forms
 
-  getFormFields(docId: number): FormField[] {
+  /** All fields, or only those with a widget on `onlyPage` (much cheaper for long documents). */
+  getFormFields(docId: number, onlyPage?: number): FormField[] {
     const d = this.doc(docId);
     const fh = d.formHandle;
     if (!fh) return [];
     const fields = new Map<string, FormField>();
+    if (this.m.FPDF_GetFormType(d.ptr) === 0) return [];
     const n = this.pageCount(d);
-    for (let pi = 0; pi < n; pi++) {
+    for (let pi = onlyPage ?? 0; pi < (onlyPage === undefined ? n : onlyPage + 1); pi++) {
       const p = this.page(docId, pi);
       const count = this.m.FPDFPage_GetAnnotCount(p.ptr);
       for (let i = 0; i < count; i++) {
@@ -598,10 +728,19 @@ export class AnnotationEngine extends TextEngine {
               required: (ff & 2) !== 0,
               widgets: [],
             };
+            const label = this.mem.readWideString((b, l) => this.m.FPDFAnnot_GetFormFieldAlternateName(fh, a, b, l));
+            if (label) field.label = label;
+            if (type === 'text' || type === 'combobox' || type === 'listbox') {
+              const fs = this.mem.scratch(20, (b) => (this.m.EPDFAnnot_GetDefaultAppearance(a, b, b + 4, b + 8, b + 12, b + 16) ? this.mem.getF32(b + 4) : 0));
+              field.fontSize = r3(fs);
+            }
             if (type === 'text') {
               field.multiline = (ff & 4096) !== 0;
               field.password = (ff & 8192) !== 0;
+              const max = this.mem.scratch(4, (b) => (this.m.FPDFAnnot_GetNumberValue(a, 'MaxLen', b) ? this.mem.getF32(b) : 0));
+              if (max > 0) field.maxLength = max;
             }
+            if (type === 'combobox') field.editable = (ff & (1 << 18)) !== 0;
             if (type === 'combobox' || type === 'listbox') {
               const oc = this.m.FPDFAnnot_GetOptionCount(fh, a);
               field.options = [];
@@ -638,12 +777,12 @@ export class AnnotationEngine extends TextEngine {
    * Set a field value. Text/choice fields take a string; checkboxes take a boolean;
    * radio groups take the export value of the button to select.
    */
-  setFormFieldValue(docId: number, name: string, value: string | boolean): void {
+  setFormFieldValue(docId: number, name: string, value: string | boolean, force = false): void {
     const d = this.doc(docId);
     const fh = d.formHandle;
     const field = this.getFormFields(docId).find((f) => f.name === name);
     if (!field || !fh) throw new PDFError('NOT_FOUND', `Form field "${name}" not found`);
-    if (field.readOnly) throw new PDFError('INVALID_ARGUMENT', `Form field "${name}" is read-only`);
+    if (field.readOnly && !force) throw new PDFError('INVALID_ARGUMENT', `Form field "${name}" is read-only`);
     // Toggle a checkbox / radio widget the way a keyboard user would: focus + space.
     const click = (w: FormField['widgets'][number]) => {
       this.withAnnot(docId, w.pageIndex, w.annotationId, (a, pagePtr) => {
@@ -700,33 +839,88 @@ export class AnnotationEngine extends TextEngine {
     return undefined;
   }
 
-  /** Create a new text or checkbox field. */
-  addFormField(
-    docId: number,
-    index: number,
-    input: { type: 'text' | 'checkbox'; name: string; rect: Rect; value?: string | boolean; fontSize?: number },
-  ): FormField {
+  /** Create a form field (a radio group gets one widget per button). */
+  addFormField(docId: number, index: number, input: FormFieldInput): FormField {
     const d = this.doc(docId);
+    const fh = d.formHandle;
     const p = this.page(docId, index);
-    const typeCode = input.type === 'text' ? 6 : 2;
-    const a = this.mem.withWString(input.name, (n) => this.m.EPDFPage_CreateFormField(p.ptr, d.formHandle, typeCode, n));
-    if (!a) throw new PDFError('OPERATION_FAILED', 'Failed to create form field');
-    try {
+    if (!input.name) throw new PDFError('INVALID_ARGUMENT', 'Form fields need a name');
+    if (this.getFormFields(docId).some((f) => f.name === input.name)) throw new PDFError('INVALID_ARGUMENT', `A field named "${input.name}" already exists`);
+    if (input.type === 'radio' && !input.buttons.length) throw new PDFError('INVALID_ARGUMENT', 'A radio group needs at least one button');
+
+    let flags = (input.readOnly ? 1 : 0) | (input.required ? 2 : 0);
+    if (input.type === 'text' && input.multiline) flags |= 1 << 12;
+    if (input.type === 'radio') flags |= (1 << 14) | (1 << 15); // no-toggle-to-off, radio
+    if (input.type === 'combobox') flags |= 1 << 17;
+
+    const create = (rect: Rect, name: string, exportValue?: string): number => {
+      const a = this.mem.withWString(name, (n) => this.m.EPDFPage_CreateFormField(p.ptr, fh, FIELD_TYPES.indexOf(input.type), n));
+      if (!a) throw new PDFError('OPERATION_FAILED', `Failed to create ${input.type} field`);
       this.setStr(a, 'NM', newId());
-      this.setRect(docId, index, a, input.rect);
+      this.setRect(docId, index, a, rect);
       this.m.FPDFAnnot_SetFlags(a, 4);
-      if (input.type === 'text') {
-        this.m.EPDFAnnot_SetDefaultAppearance(a, 4, input.fontSize ?? 0, 0, 0, 0);
-        if (input.value !== undefined) this.mem.withWString(String(input.value), (s) => this.m.EPDFAnnot_SetFormFieldValue(d.formHandle, a, s));
+      this.m.EPDFAnnot_SetBorderStyle(a, 1, input.borderWidth ?? (input.borderColor ? 1 : 0));
+      const mk = (which: number, color: typeof input.borderColor) => {
+        if (!color) return;
+        const c = parseColor(color);
+        this.m.EPDFAnnot_SetMKColor(a, which, c.r, c.g, c.b);
+      };
+      mk(0, input.borderColor);
+      mk(1, input.backgroundColor);
+      if (input.type === 'text' || input.type === 'combobox' || input.type === 'listbox') {
+        // (PDFium drops the font name from the appearance string when the size is 0 = automatic)
+        const oneLine = input.type === 'combobox' || (input.type === 'text' && !input.multiline);
+        const fontSize = input.fontSize || (oneLine ? Math.max(4, Math.min(12, Math.round(rect.height * 0.6))) : 10);
+        if (input.type === 'text' && input.value !== undefined) this.mem.withWString(String(input.value), (s) => this.m.EPDFAnnot_SetFormFieldValue(fh, a, s));
+        const fc = parseColor(input.fontColor ?? '#000000');
+        this.m.EPDFAnnot_SetDefaultAppearance(a, 4 /* Helvetica */, fontSize, fc.r, fc.g, fc.b);
       }
-      this.m.EPDFAnnot_GenerateFormFieldAP(a);
+      this.m.FPDFAnnot_SetFormFieldFlags(fh, a, flags);
+      if (exportValue !== undefined) {
+        // PDFium names the "on" state after /NM when it builds the button's appearance
+        this.setStr(a, 'NM', exportValue);
+        this.m.EPDFAnnot_GenerateFormFieldAP(a);
+        this.setStr(a, 'NM', newId());
+      }
+      return a;
+    };
+
+    const annots = input.type === 'radio' ? input.buttons.map((b, i) => create(b.rect, i ? newId() : input.name, b.value)) : [create(input.rect, input.name)];
+    try {
+      const a = annots[0];
+      for (const other of annots.slice(1)) this.m.EPDFAnnot_ShareFormField(fh, other, a); // joins the group (the temporary field disappears)
+      if (input.type === 'text') {
+        if (input.maxLength) this.m.EPDFAnnot_SetNumberValue(a, 'MaxLen', input.maxLength);
+      }
+      if (input.type === 'combobox' || input.type === 'listbox') this.setOptions(fh, a, input.options);
+      if (input.type !== 'radio') this.m.EPDFAnnot_GenerateFormFieldAP(a);
     } finally {
-      this.m.FPDFPage_CloseAnnot(a);
+      annots.forEach((a) => this.m.FPDFPage_CloseAnnot(a));
     }
     // Reload the page so the interactive form layer picks up the new widget.
     this.m.FPDFPage_GenerateContent(p.ptr);
     this.closePage(d, index);
-    if (input.type === 'checkbox' && input.value === true) this.setFormFieldValue(docId, input.name, true);
-    return this.getFormFields(docId).find((f) => f.name === input.name)!;
+    if (annots.length > 1) this.resetForms(d); // PDFium still maps the joined buttons to their temporary fields
+    if (input.value !== undefined && input.type !== 'text' && input.value !== false) this.setFormFieldValue(docId, input.name, input.value, true);
+    return this.getFormFields(docId, index).find((f) => f.name === input.name)!;
+  }
+
+  private setOptions(fh: number, annot: number, options: string[]): void {
+    const ptrs = options.map((label) => {
+      const size = (label.length + 1) * 2;
+      const ptr = this.mem.malloc(size);
+      this.m.pdfium.stringToUTF16(label, ptr, size);
+      return ptr;
+    });
+    try {
+      this.mem.scratch(Math.max(4, ptrs.length * 4), (arr) => {
+        ptrs.forEach((ptr, i) => this.mem.setI32(arr + i * 4, ptr));
+        this.m.EPDFAnnot_SetFormFieldOptions(fh, annot, arr, ptrs.length);
+      });
+    } finally {
+      ptrs.forEach((ptr) => this.mem.free(ptr));
+    }
   }
 }
+
+const isPdf = (b: Uint8Array) => b[0] === 0x25 && b[1] === 0x50 && b[2] === 0x44 && b[3] === 0x46;

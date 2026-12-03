@@ -134,6 +134,8 @@ export interface RenderOptions {
   annotations?: boolean;
   /** Draw interactive form fields. Default `true`. */
   forms?: boolean;
+  /** Ids of annotations to leave out (e.g. the one being dragged). */
+  hideAnnotations?: string[];
   grayscale?: boolean;
   /** Render as for printing (some annotations differ). */
   printing?: boolean;
@@ -171,6 +173,12 @@ export interface EncryptOptions {
 
 export interface OpenOptions {
   password?: string;
+  /** Download progress (URL and `Response` sources). `total` is undefined when the server sends no length. */
+  onProgress?: (progress: { loaded: number; total?: number }) => void;
+  /** Abort the download. */
+  signal?: AbortSignal;
+  /** Extra `fetch` options for URL sources: headers, credentials… */
+  fetch?: RequestInit;
 }
 
 // ---------------------------------------------------------------- text
@@ -343,6 +351,8 @@ export interface Annotation {
   inkList?: Point[][];
   /** Line annotations. */
   line?: { start: Point; end: Point };
+  /** Line / polyline endings `[start, end]`. */
+  lineEndings?: [LineEnding, LineEnding];
   /** Polygon / polyline vertices. */
   vertices?: Point[];
   /** Free text. */
@@ -355,6 +365,10 @@ export interface Annotation {
   target?: LinkTarget;
   /** Widget: the field this widget belongs to. */
   fieldName?: string;
+  /** Id of the annotation this one replies to (comment threads). */
+  inReplyTo?: string;
+  /** Redact annotations: text printed over the redacted area. */
+  overlayText?: string;
 }
 
 interface BaseAnnotationInput {
@@ -367,6 +381,8 @@ interface BaseAnnotationInput {
   author?: string;
   subject?: string;
   flags?: AnnotationFlags;
+  /** Make this a reply to another annotation on the same page (comment thread). */
+  inReplyTo?: string;
 }
 
 export type AnnotationInput =
@@ -377,7 +393,7 @@ export type AnnotationInput =
   | (BaseAnnotationInput & { type: 'line'; start: Point; end: Point; borderWidth?: number; lineEndings?: [LineEnding, LineEnding] })
   | (BaseAnnotationInput & { type: 'polygon' | 'polyline'; vertices: Point[]; fillColor?: ColorInput; borderWidth?: number })
   | (BaseAnnotationInput & { type: 'ink'; inkList: Point[][]; borderWidth?: number })
-  | (BaseAnnotationInput & { type: 'stamp'; rect: Rect; icon?: StampName; image?: Uint8Array })
+  | (BaseAnnotationInput & { type: 'stamp'; rect: Rect; icon?: StampName; /** PNG, JPEG or (vector) PDF bytes; the first PDF page is used. */ image?: Uint8Array })
   | (BaseAnnotationInput & { type: 'link'; rect: Rect; url?: string; pageIndex?: number })
   | (BaseAnnotationInput & { type: 'redact'; rects: Rect[]; fillColor?: ColorInput; overlayText?: string })
   | (BaseAnnotationInput & { type: 'caret'; rect: Rect });
@@ -395,11 +411,24 @@ export interface AnnotationPatch {
   flags?: AnnotationFlags;
   rects?: Rect[];
   inkList?: Point[][];
+  /** Line end points. */
+  line?: { start: Point; end: Point };
+  lineEndings?: [LineEnding, LineEnding];
+  /** Polygon / polyline vertices (the number of vertices may change). */
+  vertices?: Point[];
   /** Free text content. */
   text?: string;
   fontSize?: number;
   fontColor?: ColorInput;
+  textAlign?: 'left' | 'center' | 'right';
 }
+
+/** A portable annotation, as returned by `doc.exportAnnotations()`. JSON-safe. */
+export type AnnotationExport = AnnotationInput & {
+  pageIndex: number;
+  /** Stamps: base64-encoded single-page PDF with the stamp's artwork. */
+  appearance?: string;
+};
 
 // ---------------------------------------------------------------- forms
 
@@ -417,10 +446,82 @@ export interface FormField {
   required: boolean;
   multiline?: boolean;
   password?: boolean;
+  /** Text fields: maximum number of characters. */
+  maxLength?: number;
+  /** Font size of the field (`0` = automatic). */
+  fontSize?: number;
+  /** Combo boxes that also accept free text. */
+  editable?: boolean;
+  /** Human-readable name shown as tooltip (/TU). */
+  label?: string;
   /** Export value of a checkbox/radio widget ("on" state name). */
   exportValue?: string;
   /** Where the field appears (one entry per widget). Checkbox/radio widgets carry their export ("on") value. */
   widgets: { pageIndex: number; rect: Rect; annotationId: string; exportValue?: string }[];
+}
+
+interface BaseFormFieldInput {
+  /** Fully qualified, unique field name. */
+  name: string;
+  readOnly?: boolean;
+  required?: boolean;
+  /** Border and background of the field's box. */
+  borderColor?: ColorInput;
+  backgroundColor?: ColorInput;
+  borderWidth?: number;
+}
+
+export type FormFieldInput =
+  | (BaseFormFieldInput & {
+      type: 'text';
+      rect: Rect;
+      value?: string;
+      /** Default: fits the field's height, at most 12. */
+      fontSize?: number;
+      fontColor?: ColorInput;
+      multiline?: boolean;
+      maxLength?: number;
+    })
+  | (BaseFormFieldInput & { type: 'checkbox'; rect: Rect; value?: boolean })
+  | (BaseFormFieldInput & { type: 'combobox' | 'listbox'; rect: Rect; options: string[]; value?: string; fontSize?: number; fontColor?: ColorInput })
+  | (BaseFormFieldInput & {
+      type: 'radio';
+      /** One button per choice. `value` is what `doc.setFormField(name, value)` takes. */
+      buttons: { value: string; rect: Rect }[];
+      value?: string;
+    });
+
+// ---------------------------------------------------------------- signatures & structure
+
+/** A digital signature found in the document. xpdfjs reads signatures; it does not validate certificates. */
+export interface Signature {
+  index: number;
+  /** Encoding of `contents`, e.g. `adbe.pkcs7.detached` or `ETSI.CAdES.detached`. */
+  subFilter: string;
+  reason?: string;
+  /** Raw PDF date string. */
+  time?: string;
+  /** DER-encoded PKCS#1 / PKCS#7 signature. */
+  contents: Uint8Array;
+  /** `[offset, length]` pairs of the signed bytes. */
+  byteRange: [number, number][];
+  /** `false` when bytes were appended after signing (the document was changed). */
+  coversDocument: boolean;
+  /** Certification level: 1 = no changes, 2 = form filling, 3 = form filling and annotations. */
+  docMDP?: 1 | 2 | 3;
+}
+
+/** Element of a tagged PDF's logical structure (`H1`, `P`, `Table`, `Figure`…), in reading order. */
+export interface StructureElement {
+  type: string;
+  title?: string;
+  /** Alternate text, e.g. of a figure. */
+  alt?: string;
+  actualText?: string;
+  lang?: string;
+  /** Text directly inside this element (not of its children). */
+  text?: string;
+  children: StructureElement[];
 }
 
 // ---------------------------------------------------------------- editing
@@ -475,6 +576,49 @@ export interface AddTextOptions {
   rotation?: number;
   /** Line height multiplier for multi-line text. Default 1.2. */
   lineHeight?: number;
+  /** Wrap lines at this width (points). */
+  maxWidth?: number;
+  /** Alignment inside `maxWidth`, or around `x` when `maxWidth` is not set. Default `left`. */
+  align?: 'left' | 'center' | 'right';
+}
+
+export interface MeasureTextOptions {
+  font?: StandardFont | number;
+  fontSize?: number;
+  maxWidth?: number;
+  lineHeight?: number;
+}
+
+export interface TextMetrics {
+  width: number;
+  height: number;
+  /** The text after wrapping. */
+  lines: string[];
+}
+
+/** Changes for an existing content object (see `page.updateObject`). */
+export interface PageObjectPatch {
+  /** Move and scale the object so its bounding box becomes this rect. */
+  bounds?: Rect;
+  fill?: ColorInput;
+  stroke?: ColorInput;
+  strokeWidth?: number;
+  /** 0–1 */
+  opacity?: number;
+}
+
+/** `{page}`, `{pages}`, `{title}` and `{date}` are substituted. */
+export interface HeaderFooterOptions {
+  header?: { left?: string; center?: string; right?: string };
+  footer?: { left?: string; center?: string; right?: string };
+  fontSize?: number;
+  font?: StandardFont | number;
+  color?: ColorInput;
+  opacity?: number;
+  /** Distance from the page edges in points. Default 36. */
+  margin?: number;
+  /** Number printed on the first affected page. Default: its real page number. */
+  startAt?: number;
 }
 
 export interface DrawOptions {

@@ -29,6 +29,10 @@ export interface DocCtx {
   id: number;
   ptr: number;
   bufPtr: number;
+  /** Size of the file the document was loaded from. */
+  size: number;
+  /** Password that opens the bytes returned by `save()`. */
+  password: string;
   pages: Map<number, PageCtx>;
   formInfo: number;
   formHandle: number;
@@ -174,14 +178,28 @@ export class EngineCore {
     d.formHandle = this.m.PDFiumExt_InitFormFillEnvironment(d.ptr, d.formInfo);
   }
 
+  /** Re-create the form environment so PDFium re-reads the field tree. */
+  protected resetForms(d: DocCtx): void {
+    this.closeAllPages(d);
+    this.exitForms(d);
+    this.initForms(d);
+  }
+
+  private exitForms(d: DocCtx): void {
+    if (!d.formHandle) return;
+    this.m.PDFiumExt_ExitFormFillEnvironment(d.formHandle);
+    this.m.PDFiumExt_CloseFormFillInfo(d.formInfo);
+    d.formHandle = d.formInfo = 0;
+  }
+
   /** Register an externally created document handle. */
   protected adopt(ptr: number): number {
     return this.register(ptr, 0);
   }
 
-  private register(ptr: number, bufPtr: number): number {
+  private register(ptr: number, bufPtr: number, size = 0, password = ''): number {
     const id = this.nextId++;
-    const d: DocCtx = { id, ptr, bufPtr, pages: new Map(), formInfo: 0, formHandle: 0 };
+    const d: DocCtx = { id, ptr, bufPtr, size, password, pages: new Map(), formInfo: 0, formHandle: 0 };
     this.docs.set(id, d);
     this.initForms(d);
     return id;
@@ -190,6 +208,11 @@ export class EngineCore {
   // ---------------------------------------------------------------- lifecycle
 
   openDocument(bytes: Uint8Array, password = ''): number {
+    const { ptr, bufPtr } = this.load(bytes, password);
+    return this.register(ptr, bufPtr, bytes.byteLength, password);
+  }
+
+  private load(bytes: Uint8Array, password: string): { ptr: number; bufPtr: number } {
     // The buffer must stay alive for the lifetime of the document.
     const bufPtr = this.mem.copyIn(bytes);
     const ptr = this.m.FPDF_LoadMemDocument(bufPtr, bytes.byteLength, password);
@@ -207,7 +230,23 @@ export class EngineCore {
             : `Failed to open document (error ${err})`;
       throw new PDFError(code, msg);
     }
-    return this.register(ptr, bufPtr);
+    return { ptr, bufPtr };
+  }
+
+  /** Replace a document's content with previously saved bytes; the id (and loaded fonts) stay valid. */
+  restoreDocument(docId: number, bytes: Uint8Array, password = ''): void {
+    const d = this.doc(docId);
+    const { ptr, bufPtr } = this.load(bytes, password); // throws before anything is torn down
+    this.beforeRestore(d);
+    this.unload(d);
+    Object.assign(d, { ptr, bufPtr, size: bytes.byteLength, password });
+    this.initForms(d);
+  }
+
+  /** Serialize the current state for {@link restoreDocument}. */
+  snapshotDocument(docId: number): { bytes: Uint8Array; password: string } {
+    const bytes = this.save(docId);
+    return { bytes, password: this.doc(docId).password };
   }
 
   createDocument(): number {
@@ -220,15 +259,19 @@ export class EngineCore {
     const d = this.docs.get(docId);
     if (!d) return;
     this.beforeClose(d);
-    this.closeAllPages(d);
-    if (d.formHandle) {
-      this.m.PDFiumExt_ExitFormFillEnvironment(d.formHandle);
-      this.m.PDFiumExt_CloseFormFillInfo(d.formInfo);
-    }
-    this.m.FPDF_CloseDocument(d.ptr);
-    this.mem.free(d.bufPtr);
+    this.unload(d);
     this.docs.delete(docId);
   }
+
+  private unload(d: DocCtx): void {
+    this.closeAllPages(d);
+    this.exitForms(d);
+    this.m.FPDF_CloseDocument(d.ptr);
+    this.mem.free(d.bufPtr);
+  }
+
+  /** Hook for subclasses: release handles tied to the native document before it is swapped. */
+  protected beforeRestore(_d: DocCtx): void {}
 
   /** Hook for subclasses to release per-document resources. */
   protected beforeClose(_d: DocCtx): void {}
@@ -404,6 +447,7 @@ export class EngineCore {
     const bh = opts.region ? Math.max(1, Math.round(opts.region.height * scale)) : fullH;
     if (bw * bh > 16384 * 16384) throw new PDFError('INVALID_ARGUMENT', `Render target too large (${bw}x${bh})`);
 
+    const restore = opts.hideAnnotations?.length ? this.hideAnnots(docId, index, opts.hideAnnotations) : undefined;
     const stride = bw * 4;
     const size = stride * bh;
     const buf = this.mem.malloc(size);
@@ -434,7 +478,13 @@ export class EngineCore {
     } finally {
       this.m.FPDFBitmap_Destroy(bmp);
       this.mem.free(buf);
+      restore?.();
     }
+  }
+
+  /** Temporarily hide annotations while rendering. Returns a function restoring their flags. */
+  protected hideAnnots(_docId: number, _index: number, _ids: string[]): () => void {
+    return () => undefined;
   }
 
   /** Encode RGBA pixels as PNG using PDFium's encoder. */
@@ -474,8 +524,10 @@ export class EngineCore {
       const { userPassword, ownerPassword, permissions } = opts.encrypt;
       const ok = this.m.EPDF_SetEncryption(d.ptr, userPassword, ownerPassword, permissionBits(permissions));
       if (!ok) throw new PDFError('SECURITY', 'Failed to apply encryption');
+      d.password = ownerPassword || userPassword;
     } else if (opts.removeEncryption) {
       if (!this.m.EPDF_RemoveEncryption(d.ptr)) throw new PDFError('SECURITY', 'Failed to remove encryption (owner access required)');
+      d.password = '';
     }
     const writer = this.m.PDFiumExt_OpenFileWriter();
     try {

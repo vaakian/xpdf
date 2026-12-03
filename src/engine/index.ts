@@ -1,7 +1,7 @@
-import { EditEngine } from './edit';
+import { InspectEngine } from './inspect';
 
 /** The full synchronous engine. Feature modules extend the chain. */
-export class PdfiumEngine extends EditEngine {}
+export class PdfiumEngine extends InspectEngine {}
 
 type Fn = (...args: any[]) => any;
 type MethodKeys<T> = { [K in keyof T]: T[K] extends Fn ? K : never }[keyof T];

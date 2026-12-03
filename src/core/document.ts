@@ -1,7 +1,8 @@
 import type { AsyncEngine } from '../engine';
+import { annotationToInput, fromBase64, toBase64 } from './annotation-io';
 import { PDFError } from './errors';
 import { PDFPage } from './page';
-import type { Attachment, ColorInput, OutlineInput, ReplaceTextResult, StandardFont, DocumentInfo, FormField, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
+import type { Annotation, AnnotationExport, AnnotationInput, Attachment, ColorInput, HeaderFooterOptions, LinkTarget, MeasureTextOptions, Signature, TextMetrics, OutlineInput, ReplaceTextResult, StandardFont, DocumentInfo, FormField, Metadata, OutlineItem, PageInfo, SaveOptions, SearchMatch, SearchOptions } from './types';
 
 export type PageRef = PDFPage | number;
 
@@ -25,6 +26,18 @@ export interface AddPageOptions {
   landscape?: boolean;
   /** Insert position. Default: end of document. */
   at?: number;
+}
+
+/** A saved document state, see {@link PDFDocument.snapshot}. Opaque. */
+export interface DocumentSnapshot {
+  /** Memory used by the snapshot. */
+  readonly byteLength: number;
+  /** @internal */
+  readonly _bytes: Uint8Array;
+  /** @internal */
+  readonly _password: string;
+  /** @internal */
+  readonly _pages: PDFPage[];
 }
 
 export interface ImportPagesOptions {
@@ -250,10 +263,59 @@ export class PDFDocument {
     }
   }
 
+  /** Named destinations (link targets other files can point to). */
+  getNamedDestinations(): Promise<Record<string, LinkTarget>> {
+    this._check();
+    return this._engine.getNamedDestinations(this._id);
+  }
+
   /** The document outline (bookmarks / table of contents). */
   getOutline(): Promise<OutlineItem[]> {
     this._check();
     return this._engine.getOutline(this._id);
+  }
+
+  // ------------------------------------------------------------------ annotations
+
+  /** Annotations of every page, in page order. Links, form widgets and pop-ups are left out unless `all` is set. */
+  async getAnnotations(options: { all?: boolean } = {}): Promise<Annotation[]> {
+    const out: Annotation[] = [];
+    for (const p of this._pages) out.push(...(await p.getAnnotations()));
+    return options.all ? out : out.filter((a) => !['link', 'widget', 'popup'].includes(a.type));
+  }
+
+  /**
+   * Export annotations as plain JSON-safe data — to store comments outside the PDF or sync them between users.
+   * Stamps carry their artwork. Restore with {@link importAnnotations}.
+   */
+  async exportAnnotations(): Promise<AnnotationExport[]> {
+    const out: AnnotationExport[] = [];
+    for (const a of await this.getAnnotations()) {
+      const input = annotationToInput(a);
+      if (!input) continue;
+      const item = { ...input, pageIndex: a.pageIndex } as AnnotationExport;
+      if (a.type === 'stamp') {
+        const art = await this.getPage(a.pageIndex).getAnnotationAppearance(a.id);
+        if (art) item.appearance = toBase64(art);
+      }
+      out.push(item);
+    }
+    return out;
+  }
+
+  /** Add annotations exported by {@link exportAnnotations}. Existing annotations with the same id are replaced. */
+  async importAnnotations(items: AnnotationExport[]): Promise<Annotation[]> {
+    const out: Annotation[] = [];
+    // replies need their parent to exist
+    const sorted = [...items].sort((a, b) => Number(!!a.inReplyTo) - Number(!!b.inReplyTo));
+    for (const { appearance, pageIndex, ...rest } of sorted) {
+      const page = this.getPage(pageIndex);
+      const input = rest as AnnotationInput;
+      if (input.type === 'stamp' && appearance) input.image = fromBase64(appearance);
+      if (input.id) await page.removeAnnotation(input.id);
+      out.push(await page.addAnnotation(input));
+    }
+    return out;
   }
 
   // ------------------------------------------------------------------ forms
@@ -278,6 +340,24 @@ export class PDFDocument {
     for (const [name, value] of Object.entries(values)) await this.setFormField(name, value);
   }
 
+  /** Current form values, ready for {@link fillForm} or JSON. Buttons and signatures are left out. */
+  async getFormValues(): Promise<Record<string, string | boolean>> {
+    const out: Record<string, string | boolean> = {};
+    for (const f of await this.getFormFields()) {
+      if (f.type === 'checkbox') out[f.name] = !!f.checked;
+      else if (f.type === 'radio') {
+        if (f.exportValue) out[f.name] = f.exportValue;
+      } else if (f.type === 'text' || f.type === 'combobox' || f.type === 'listbox') out[f.name] = f.value;
+    }
+    return out;
+  }
+
+  /** Digital signatures: who signed which bytes. Certificates are not validated. */
+  getSignatures(): Promise<Signature[]> {
+    this._check();
+    return this._engine.getSignatures(this._id);
+  }
+
   /** Flatten every page: annotations and form fields become static content. */
   async flatten(options: { forPrint?: boolean } = {}): Promise<void> {
     for (const p of this._pages) await p.flatten(options);
@@ -292,6 +372,37 @@ export class PDFDocument {
   loadFont(data: Uint8Array | ArrayBuffer): Promise<number> {
     this._check();
     return this._engine.loadFont(this._id, data instanceof Uint8Array ? data : new Uint8Array(data));
+  }
+
+  /** Measure text in a standard or loaded font; wraps when `maxWidth` is given. */
+  measureText(text: string, options: MeasureTextOptions = {}): Promise<TextMetrics> {
+    this._check();
+    return this._engine.measureText(this._id, text, options);
+  }
+
+  /**
+   * Print headers and footers on every page (or the given ones).
+   * `{page}`, `{pages}`, `{title}` and `{date}` are substituted.
+   * @example await doc.addHeaderFooter({ footer: { left: '{title}', right: '{page} / {pages}' } });
+   */
+  async addHeaderFooter(options: HeaderFooterOptions & { pages?: PageRef[] }): Promise<void> {
+    const pages = options.pages ? options.pages.map((p) => this.getPage(this._index(p))) : [...this._pages];
+    const { fontSize = 9, margin = 36, color = '#555555', font, opacity, startAt } = options;
+    const title = JSON.stringify([options.header, options.footer]).includes('{title}') ? ((await this.getMetadata()).title ?? '') : '';
+    const date = new Date().toISOString().slice(0, 10);
+    const total = startAt === undefined ? this.pageCount : startAt + pages.length - 1;
+    for (const [i, page] of pages.entries()) {
+      const vars: Record<string, string> = { page: String(startAt === undefined ? page.number : startAt + i), pages: String(total), title, date };
+      for (const [slots, y] of [
+        [options.header, margin - fontSize],
+        [options.footer, page.height - margin],
+      ] as const) {
+        for (const align of ['left', 'center', 'right'] as const) {
+          const text = slots?.[align]?.replace(/\{(page|pages|title|date)\}/g, (_, k: string) => vars[k]);
+          if (text) await page.addText(text, { x: margin, y, maxWidth: page.width - margin * 2, align, fontSize, font, color, opacity });
+        }
+      }
+    }
   }
 
   /** Watermark every page (or the given ones). */
@@ -389,6 +500,29 @@ export class PDFDocument {
   unlock(ownerPassword: string): Promise<boolean> {
     this._check();
     return this._engine.unlockOwner(this._id, ownerPassword);
+  }
+
+  /**
+   * Remember the current state so it can be brought back with {@link restore} — undo for any edit.
+   * A snapshot holds the saved file in memory.
+   */
+  async snapshot(): Promise<DocumentSnapshot> {
+    this._check();
+    const pages = this._pages;
+    const { bytes, password } = await this._engine.snapshotDocument(this._id);
+    return { byteLength: bytes.byteLength, _bytes: bytes, _password: password, _pages: pages };
+  }
+
+  /**
+   * Return to a {@link snapshot}. The document object and the page objects it had at that time stay valid
+   * (pages deleted since then come back to life).
+   */
+  async restore(snapshot: DocumentSnapshot): Promise<void> {
+    this._check();
+    await this._engine.restoreDocument(this._id, snapshot._bytes, snapshot._password);
+    for (const p of this._pages) if (!snapshot._pages.includes(p)) p._deleted = true;
+    for (const p of snapshot._pages) p._deleted = false;
+    await this._syncPages(snapshot._pages);
   }
 
   /** Serialize the document (including all edits) to PDF bytes. */
