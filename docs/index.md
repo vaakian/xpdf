@@ -3,7 +3,7 @@ layout: home
 hero:
   name: xpdfjs
   text: PDF, the easy way.
-  tagline: Render, select, search, annotate, fill, redact, rewrite and save PDFs — in the browser and Node.js. Powered by PDFium (WebAssembly).
+  tagline: Read, annotate, sign, rewrite and reorganise PDFs in the browser and in Node.js, on the engine Chrome uses.
   actions:
     - theme: brand
       text: Get started
@@ -15,18 +15,18 @@ hero:
       text: API spec
       link: /spec
 features:
-  - title: Chrome-grade rendering
-    details: The same PDFium engine Chrome uses — fonts, transparency, forms and annotations render faithfully.
-  - title: Drop-in viewer
-    details: Virtualized pages, native text selection, search highlighting, links, zoom and annotation tools.
-  - title: Real editing
-    details: Annotations with appearance streams, true redaction, text replacement, embedded fonts, images, watermarks.
-  - title: Forms & security
-    details: Read and fill AcroForms, create fields, flatten; AES-256 encryption, permissions, incremental saves.
-  - title: Pages & documents
-    details: Merge, split, reorder, rotate, import, n-up, metadata, outline and attachments.
-  - title: Off the main thread
-    details: One call moves PDFium into a Web Worker. Same API, zero-copy transfers, typed end to end.
+  - title: The engine in Chrome
+    details: PDFium, compiled to WebAssembly. Fonts, transparency, forms and annotations look the way people expect.
+  - title: A viewer that is finished
+    details: Text selection, search, pens, shapes, comments with replies, in-page forms, undo, two-page layouts and printing.
+  - title: Edits that are real
+    details: Rewrite a line in its own font, move a picture, redact a name. Redacted content is gone from the saved file.
+  - title: Every script
+    details: Register a fallback font once. Page text, text boxes and form fields use it, and only the glyphs you need are embedded.
+  - title: Pages and documents
+    details: Merge, split, reorder, crop and number pages. Turn images into a PDF. Encrypt with AES-256.
+  - title: Out of the way
+    details: One call moves PDFium into a Web Worker. The API stays the same, and everything is typed.
 ---
 
 ```ts

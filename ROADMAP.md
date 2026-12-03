@@ -11,3 +11,15 @@ Each milestone = feature + tests + docs section, committed & pushed to `main`.
 - [x] M6 — Viewer (`PDFViewer`): virtualized pages, text-layer selection, search highlight, annotation tools
 - [x] M7 — Docs site (VitePress) + SPEC + demo app
 - [x] M8 — CI (typecheck/test/build) + GitHub Pages
+- [x] M9 — Deeper core: text reflow, every field type, signatures, structure tree, comment threads, images to PDF, snapshots
+- [x] M10 — Viewer for real work: undo/redo, handles, in-page forms, in-place text editing, comment cards, page layouts, printing
+- [x] M11 — Fonts: fallback fonts for unembedded and non-Latin text, subsetting
+- [x] M12 — New demo: modes, pen tray, live code panel, page organiser, signing
+
+## Not there yet
+
+- npm release
+- Creating and validating digital signatures
+- OCR of scanned pages
+- Editing whole paragraphs across lines
+- Automated tests in Firefox and Safari

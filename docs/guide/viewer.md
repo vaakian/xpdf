@@ -18,6 +18,8 @@ await viewer.open(file);
 ```
 
 The viewer brings the page interactions; buttons and menus are yours. Everything below works from a toolbar you build.
+The [demo](https://vaakian.github.io/xpdf/demo/) is a complete example: every call it makes shows up in its code panel, and the
+[source](https://github.com/vaakian/xpdf/tree/main/demo/src) is plain TypeScript without a framework.
 
 ## Navigation & zoom
 

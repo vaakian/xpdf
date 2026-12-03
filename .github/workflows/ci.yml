@@ -25,3 +25,23 @@ jobs:
         run: |
           node --input-type=module -e "import {PDF} from './dist/index.js'; const d = await PDF.open('tests/fixtures/tracemonkey.pdf'); if (d.pageCount !== 14) process.exit(1)"
           node -e "require('./dist/index.cjs').PDF.open('tests/fixtures/tracemonkey.pdf').then(d => { if (d.pageCount !== 14) process.exit(1) })"
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e:viewer
+      - name: Demo
+        run: |
+          npm --prefix demo ci
+          npm --prefix demo run build
+          npm --prefix demo run preview -- --port 4173 --strictPort &
+          timeout 30 bash -c 'until curl -sf http://localhost:4173/ >/dev/null; do sleep 0.5; done'
+          npm run e2e
