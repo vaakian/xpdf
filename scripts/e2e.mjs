@@ -1,197 +1,337 @@
-// End-to-end smoke test of the demo in Chromium. Usage: node scripts/e2e.mjs [url] [outDir]
+// End-to-end test of the demo in Chromium. Usage: node scripts/e2e.mjs [url] [outDir]
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
+
 const url = process.argv[2] ?? 'http://localhost:4173/';
-const out = process.argv[3] ?? '.';
+const out = process.argv[3] ?? (await mkdtemp(join(tmpdir(), 'e2e-')));
 const browser = await chromium.launch();
+const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce', acceptDownloads: true });
+await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
+
+const errors = [];
+let failed = 0;
+async function check(name, fn) {
+  try {
+    const note = await fn();
+    console.log(`ok   ${name}${note ? `  (${note})` : ''}`);
+  } catch (e) {
+    failed++;
+    console.log(`FAIL ${name}\n     ${String(e.message ?? e).split('\n').slice(0, 4).join('\n     ')}`);
+  }
+}
+const is = (a, b, what = '') => {
+  if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${what} expected ${JSON.stringify(b)}, got ${JSON.stringify(a)}`);
+};
+const ok = (v, what) => {
+  if (!v) throw new Error(what);
+};
+
+async function start(query = '', width = 1440) {
+  const page = await context.newPage();
+  if (width !== 1440) await page.setViewportSize({ width, height: 800 });
+  page.on('pageerror', (e) => errors.push(String(e)));
+  page.on('console', (m) => ['error', 'warning'].includes(m.type()) && !m.text().includes('willReadFrequently') && errors.push(m.text()));
+  await page.goto(url + query);
+  await page.waitForSelector('.xpdf-page canvas.xpdf-canvas', { timeout: 30000 });
+  await page.waitForFunction(() => window.doc);
+  await page.waitForTimeout(300);
+  return page;
+}
 /** Poll an async predicate in the page (waitForFunction treats a Promise as truthy). */
-async function until(page, fn, arg, timeout = 10000) {
+async function until(page, fn, arg, timeout = 8000) {
   const t0 = Date.now();
   while (Date.now() - t0 < timeout) {
     if (await page.evaluate(fn, arg)) return;
-    await new Promise((r) => setTimeout(r, 100));
+    await page.waitForTimeout(80);
   }
-  throw new Error('timeout waiting for ' + fn.toString().slice(0, 80));
+  throw new Error(`timeout waiting for ${fn.toString().slice(0, 110)}`);
 }
-const hasAnnot = (type) => window.doc.getPage(0).getAnnotations().then((l) => l.some((a) => a.type === type));
-const context = await browser.newContext({ viewport: { width: 1400, height: 900 } });
-await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: new URL(url).origin });
-const page = await context.newPage();
-const errors = [];
-page.on('pageerror', (e) => errors.push(String(e)));
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-await page.goto(url);
-await page.waitForSelector('.xpdf-page canvas.xpdf-canvas', { timeout: 30000 });
-await page.waitForFunction(() => window.viewer && window.doc);
-await page.screenshot({ path: `${out}/e2e-1-loaded.png` });
+const annots = (page, i, type) => page.evaluate(([n, t]) => window.doc.getPage(n).getAnnotations().then((l) => l.filter((a) => !t || a.type === t)), [i, type]);
+const hasMore = (page, i, type, n) => until(page, ([p, t, min]) => window.doc.getPage(p).getAnnotations().then((l) => l.filter((a) => a.type === t).length > min), [i, type, n]);
+const point = (page, i, x, y) => page.evaluate(([p, a, b]) => { const r = window.viewer.toClientRect(p, { x: a, y: b, width: 0, height: 0 }); return [r.left, r.top]; }, [i, x, y]);
+const words = (page, i, starts) => page.evaluate(async ([n, s]) => (await window.doc.getPage(n).getTextLayout()).lines.find((l) => l.text.includes(s)).words.map((w) => ({ text: w.text, ...w.rect })), [i, starts]);
+const code = (page) => page.evaluate(() => [...document.querySelectorAll('.entry pre')].map((e) => e.textContent).join('\n'));
+async function drag(page, from, to, steps = 6) {
+  await page.mouse.move(...from);
+  await page.mouse.down();
+  await page.mouse.move(...to, { steps });
+  await page.mouse.up();
+}
 
-// search
-await page.fill('#query', 'TraceMonkey');
-await page.waitForFunction(() => document.querySelector('#hits')?.textContent?.includes('/'));
-const hits = await page.textContent('#hits');
-await page.click('#findNext');
+// ---------------------------------------------------------------- text selection, on a two-column paper
 
-// canvas text selection: real mouse drag over the title with the select tool
-await page.evaluate(() => window.viewer.goToPage(0));
-await page.waitForTimeout(200);
-const pb = await page.locator('.xpdf-page').first().boundingBox();
-const z = await page.evaluate(() => window.viewer.zoom);
-const t = await page.evaluate(async () => {
-  const l = await window.doc.getPage(0).getTextLayout();
-  const line = l.lines.find((x) => x.text.startsWith('Trace-based'));
-  return { line: line.rect, w: line.words.map((w) => w.rect) };
+const paper = await start('?file=sample.pdf');
+const title = await words(paper, 0, 'Trace-based');
+const midY = title[0].y + title[0].height / 2;
+const at = (w, f = 0.5) => point(paper, 0, w.x + w.width * f, midY);
+const selected = () => paper.evaluate(() => window.viewer.getSelectedText());
+const PHRASE = 'Trace-based Just-in-Time Type';
+
+await check('selects text by dragging and shows the toolbar', async () => {
+  await drag(paper, await at(title[0], 0.01), await at(title[2], 0.99));
+  is(await selected(), PHRASE);
+  await paper.waitForSelector('.floating:not([hidden])');
+  const alpha = await paper.evaluate(({ r, outside }) => {
+    const cv = document.querySelector('.xpdf-page .xpdf-highlight');
+    const k = (cv.width / document.querySelector('.xpdf-page').offsetWidth) * window.viewer.zoom;
+    const a = (x, y) => cv.getContext('2d').getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3];
+    return [a(r.x + r.width / 2, r.y + r.height / 2) > 0, a(r.x + r.width / 2, outside)];
+  }, { r: title[1], outside: title[0].y - 3 });
+  is(alpha, [true, 0], 'band over the glyphs');
 });
-const toClient = (x, y) => [pb.x + x * z, pb.y + y * z];
-const midY = t.line.y + t.line.height / 2;
-await page.mouse.move(...toClient(t.w[0].x + 0.5, midY));
-await page.mouse.down();
-await page.mouse.move(...toClient(t.w[2].x + t.w[2].width - 0.5, midY), { steps: 6 });
-await page.mouse.up();
-const sel = await page.evaluate(() => window.viewer.getSelectedText());
 
-// the band is drawn on the highlight canvas exactly over the glyphs
-const band = await page.evaluate(({ r, outside }) => {
-  const cv = document.querySelector('.xpdf-page .xpdf-highlight');
-  if (!cv) return null;
-  const k = (cv.width / document.querySelector('.xpdf-page').offsetWidth) * window.viewer.zoom; // canvas px per point
-  const a = (x, y) => cv.getContext('2d').getImageData(Math.round(x * k), Math.round(y * k), 1, 1).data[3];
-  return { inside: a(r.x + r.width / 2, r.y + r.height / 2), above: a(r.x + r.width / 2, outside) };
-}, { r: t.w[1], outside: t.line.y - 3 });
-
-// Ctrl/Cmd+C copies through the clipboard
-// (headless Chromium doesn't expose event-written data to readText, so inspect the copy event itself)
-await page.evaluate(() => document.addEventListener('copy', (e) => (window.__copied = e.clipboardData.getData('text/plain'))));
-await page.keyboard.press('ControlOrMeta+KeyC');
-const clip = await page.evaluate(() => window.__copied ?? '');
-const clipApi = await page.evaluate(async () => (await window.viewer.copySelection(), navigator.clipboard.readText()));
-
-// right-click inside the selection: the native menu must see the selected text in the DOM
-await page.evaluate(() => document.addEventListener('contextmenu', (e) => {
-  window.__menu = { onProxy: e.target.className === 'xpdf-menu-proxy', text: getSelection().toString() };
-}));
-const wordAt = (w) => toClient(w.x + w.width / 2, midY);
-await page.mouse.click(...wordAt(t.w[1]), { button: 'right' });
-const menu = await page.evaluate(() => ({ ...window.__menu, dom: getSelection().toString(), kept: window.viewer.getSelectedText() }));
-await page.evaluate(() => (window.__copied = ''));
-await page.evaluate(() => document.execCommand('copy')); // what the menu's Copy item does
-menu.copied = await page.evaluate(() => window.__copied);
-// right-click on another word: selects it on macOS, clears the selection elsewhere
-await page.mouse.click(...wordAt(t.w[4]), { button: 'right' });
-const menuOutside = await page.evaluate(() => ({ mac: /Mac/.test(navigator.platform), text: window.viewer.getSelectedText(), dom: getSelection().toString() }));
-// a plain click at the same spot (on top of the proxy) clears everything
-await page.mouse.click(...wordAt(t.w[4]));
-await until(page, () => !window.viewer.getSelectedText() && !document.querySelector('.xpdf-menu-proxy') && !getSelection().toString());
-const menuOk =
-  menu.onProxy && [menu.text, menu.dom, menu.kept, menu.copied].every((x) => x === sel) &&
-  menuOutside.text === menuOutside.dom && (menuOutside.mac ? /^\S+$/.test(menuOutside.text) : menuOutside.text === '');
-
-// double-click = word, triple-click = line
-await page.waitForTimeout(500);
-await page.mouse.dblclick(...toClient(t.w[1].x + t.w[1].width / 2, midY));
-const dblWord = await page.evaluate(() => window.viewer.getSelectedText());
-await page.waitForTimeout(500);
-const [lx, ly] = toClient(t.w[3].x + 2, midY);
-await page.mouse.click(lx, ly);
-await page.mouse.click(lx, ly);
-await page.mouse.click(lx, ly);
-const line = await page.evaluate(() => window.viewer.getSelectedText());
-const cursor = await page.evaluate(() => document.querySelector('.xpdf-viewer').style.cursor);
-await page.keyboard.press('Escape');
-
-// highlight tool: drag across the title
-await page.evaluate(() => window.viewer.goToPage(0));
-await page.click('button[data-tool=highlight]');
-const pageBox = await page.locator('.xpdf-page').first().boundingBox();
-const zoom = await page.evaluate(() => window.viewer.zoom);
-const title = await page.evaluate(async () => (await window.doc.getPage(0).getTextLayout()).lines.find((l) => l.text.startsWith('Trace-based')).rect);
-const y = pageBox.y + (title.y + title.height / 2) * zoom;
-await page.mouse.move(pageBox.x + (title.x + 2) * zoom, y);
-await page.mouse.down();
-await page.mouse.move(pageBox.x + (title.x + 200) * zoom, y, { steps: 5 });
-await page.mouse.up();
-await until(page, hasAnnot, 'highlight');
-
-// ink tool
-await page.click('button[data-tool=ink]');
-await page.mouse.move(pageBox.x + 300 * zoom, pageBox.y + 420 * zoom);
-await page.mouse.down();
-for (let i = 0; i < 12; i++) await page.mouse.move(pageBox.x + (300 + i * 8) * zoom, pageBox.y + (420 + Math.sin(i) * 20) * zoom);
-await page.mouse.up();
-await until(page, hasAnnot, 'ink');
-
-// rect tool
-await page.click('button[data-tool=rect]');
-await page.mouse.move(pageBox.x + 420 * zoom, pageBox.y + 300 * zoom);
-await page.mouse.down();
-await page.mouse.move(pageBox.x + 540 * zoom, pageBox.y + 360 * zoom, { steps: 4 });
-await page.mouse.up();
-await until(page, hasAnnot, 'square');
-await page.waitForTimeout(400);
-await page.click('button[data-tool=select]');
-await page.click('.tabs button[data-tab=annots]');
-await page.waitForTimeout(300);
-await page.screenshot({ path: `${out}/e2e-2-annotated.png` });
-
-// zoom + save round trip
-await page.click('#zoomIn');
-await page.waitForTimeout(500);
-const saved = await page.evaluate(async () => {
-  const bytes = await window.doc.save();
-  const re = await window.PDF.open(bytes);
-  const n = (await re.getPage(0).getAnnotations()).length;
-  await re.close();
-  return { size: bytes.length, annots: n };
+await check('copies with the keyboard', async () => {
+  await paper.evaluate(() => document.addEventListener('copy', (e) => (window.__copied = e.clipboardData.getData('text/plain'))));
+  await paper.keyboard.press('ControlOrMeta+KeyC');
+  is(await paper.evaluate(() => window.__copied), PHRASE);
+  await paper.click('.floating [aria-label=Copy]');
+  is(await paper.evaluate(() => navigator.clipboard.readText()), PHRASE);
 });
-await page.screenshot({ path: `${out}/e2e-3-zoomed.png` });
-// ---------------------------------------------------------------- phase 2: zero-config main-thread engine (CDN wasm) + editing UI
-const p2 = await browser.newPage({ viewport: { width: 1400, height: 900 } });
-p2.on('pageerror', (e) => errors.push(String(e)));
-p2.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
-p2.on('dialog', (d) => d.accept());
-await p2.goto(url + '?engine=main');
-await p2.waitForSelector('.xpdf-page canvas.xpdf-canvas', { timeout: 30000 });
-const wasmFromCdn = await p2.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.includes('cdn.jsdelivr.net') && r.name.endsWith('pdfium.wasm')));
 
-// rotate + delete via Edit tab
-await p2.click('.tabs button[data-tab=edit]');
-await p2.click('#rotate');
-await until(p2, () => window.doc.getPage(0).rotation === 90);
-const rotatedDims = await p2.evaluate(() => {
-  const el = document.querySelector('.xpdf-page');
-  return el.offsetWidth > el.offsetHeight;
+await check('gives the native context menu the selected text', async () => {
+  await paper.evaluate(() => document.addEventListener('contextmenu', (e) => (window.__menu = [e.target.className, getSelection().toString()])));
+  await paper.mouse.click(...(await at(title[1])), { button: 'right' });
+  is(await paper.evaluate(() => window.__menu), ['xpdf-menu-proxy', PHRASE]);
+  await paper.evaluate(() => ((window.__copied = ''), document.execCommand('copy')));
+  is(await paper.evaluate(() => window.__copied), PHRASE);
+  // another word: macOS selects it, other systems clear the selection
+  await paper.mouse.click(...(await at(title[4])), { button: 'right' });
+  const mac = await paper.evaluate(() => /Mac/.test(navigator.platform));
+  ok(mac ? /^\S+$/.test(await selected()) : (await selected()) === '', 'selection after a right-click elsewhere');
+  await paper.mouse.click(...(await at(title[4])));
+  await until(paper, () => !window.viewer.getSelectedText() && !document.querySelector('.xpdf-menu-proxy') && !getSelection().toString());
 });
-await p2.click('#delete');
-await until(p2, () => window.doc.pageCount === 13 && document.querySelectorAll('.xpdf-page').length === 13);
 
-// redact tool on the (new) first page
-await p2.evaluate(() => window.viewer.goToPage(0));
-await p2.waitForTimeout(300);
-const box2 = await p2.locator('.xpdf-page').first().boundingBox();
-const z2 = await p2.evaluate(() => window.viewer.zoom);
-const word = await p2.evaluate(async () => {
-  const l = await window.doc.getPage(0).getTextLayout();
-  return l.lines.flatMap((x) => x.words).find((w) => w.text.length > 6).rect;
+await check('double-click selects a word, triple-click a line', async () => {
+  await paper.waitForTimeout(500);
+  await paper.mouse.dblclick(...(await at(title[1])));
+  is(await selected(), 'Just-in-Time');
+  await paper.waitForTimeout(500);
+  const p = await at(title[3], 0.2);
+  for (let i = 0; i < 3; i++) await paper.mouse.click(...p);
+  ok((await selected()).startsWith(PHRASE), 'line');
+  await paper.keyboard.press('Escape');
 });
-const wordText = (await p2.evaluate(async (r) => window.doc.getPage(0).getTextInRect(r), word)).trim();
-const countOf = (t) => window.doc.getPage(0).getText().then((s) => s.split(t).length - 1);
-const before = await p2.evaluate(countOf, wordText);
-await p2.click('button[data-tool=redact]');
-const wy = box2.y + (word.y + word.height / 2) * z2;
-await p2.mouse.move(box2.x + (word.x + 0.5) * z2, wy);
-await p2.mouse.down();
-await p2.mouse.move(box2.x + (word.x + word.width - 0.5) * z2, wy, { steps: 4 });
-await p2.mouse.up();
-await until(p2, ([t, n]) => window.doc.getPage(0).getText().then((s) => s.split(t).length - 1 < n), [wordText, before]);
 
-// create a shape, select it with the select tool, delete with the keyboard
-const shape = await p2.evaluate(async () => (await window.doc.getPage(0).addShape('square', { x: 100, y: 100, width: 80, height: 40 })).id);
-await p2.evaluate(() => window.viewer.refresh(0));
-await p2.click('button[data-tool=select]');
-await p2.mouse.click(box2.x + 140 * z2, box2.y + 100 * z2 + 1);
-await until(p2, (id) => window.viewer.selectedAnnotation?.id === id, shape);
-await p2.keyboard.press('Delete');
-await until(p2, (id) => window.doc.getPage(0).getAnnotations().then((l) => !l.some((a) => a.id === id)), shape);
-await p2.screenshot({ path: `${out}/e2e-4-main-thread-edits.png` });
+await check('searches and lists the results', async () => {
+  await paper.keyboard.press('ControlOrMeta+f');
+  await paper.keyboard.type('TraceMonkey');
+  await paper.waitForFunction(() => / of /.test(document.querySelector('.search .count').textContent));
+  const n = await paper.locator('.results button').count();
+  ok(n > 30, `${n} results`);
+  await paper.locator('.results button').nth(20).click();
+  ok((await paper.textContent('.search .count')).startsWith('21 of'), 'goes to a result');
+  ok((await paper.evaluate(() => window.viewer.currentPage)) > 0, 'scrolls there');
+  return `${n} results`;
+});
+await paper.screenshot({ path: `${out}/e2e-search.png` });
+await paper.close();
 
-console.log(JSON.stringify({ hits, selected: sel, band, clip, clipApi, dblWord, line, cursor, menu, menuOutside, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
+// ---------------------------------------------------------------- annotating, on the welcome document
+
+const p = await start();
+await p.screenshot({ path: `${out}/e2e-start.png` });
+
+await check('highlights the selection from the toolbar', async () => {
+  const n = (await annots(p, 0, 'highlight')).length;
+  const w = await words(p, 0, 'Drag across');
+  await drag(p, await point(p, 0, w[0].x + 1, w[0].y + 6), await point(p, 0, w.at(-1).x + w.at(-1).width, w[0].y + 6));
+  await p.click('.floating .swatch >> nth=1');
+  await hasMore(p, 0, 'highlight', n);
+  ok((await code(p)).includes("viewer.markSelection('highlight', {"), 'code');
+  await p.click('.top [aria-label=Undo]');
+  await until(p, (k) => window.doc.getPage(0).getAnnotations().then((l) => l.filter((a) => a.type === 'highlight').length === k), n);
+  await p.click('.top [aria-label=Redo]');
+  await hasMore(p, 0, 'highlight', n);
+});
+
+await check('draws with the pen in the chosen colour', async () => {
+  const n = (await annots(p, 0, 'ink')).length;
+  await p.keyboard.press('p');
+  await p.click('.options .swatch[aria-label="#e5383b"]');
+  const [x, y] = await point(p, 0, 330, 500);
+  await drag(p, [x, y], [x + 120, y + 30], 15);
+  await hasMore(p, 0, 'ink', n);
+  is((await annots(p, 0, 'ink')).at(-1).color, '#e5383b');
+});
+
+await check('draws a shape, recolours and deletes it', async () => {
+  await p.keyboard.press('r');
+  await drag(p, await point(p, 0, 400, 360), await point(p, 0, 500, 400));
+  await hasMore(p, 0, 'square', 0);
+  await until(p, () => window.viewer.selectedAnnotation?.type === 'square' && window.viewer.tool === 'select');
+  await p.click('.floating .swatch[aria-label="#0e9f6e"]');
+  await until(p, () => window.doc.getPage(0).getAnnotations().then((l) => l.some((a) => a.type === 'square' && a.color === '#0e9f6e')));
+  await p.keyboard.press('Delete');
+  await until(p, () => window.doc.getPage(0).getAnnotations().then((l) => !l.some((a) => a.type === 'square')));
+});
+
+await check('shows comments with their replies and answers one', async () => {
+  await p.click('.tabs [aria-label=Comments]');
+  await p.click('.comments button:has-text("Comments work too")');
+  await p.fill('.xpdf-card-reply', 'Got it');
+  await p.keyboard.press('Enter');
+  await p.waitForSelector('.comments .reply:has-text("Got it")');
+});
+
+await check('fills in the form and signs it', async () => {
+  await p.evaluate(() => window.viewer.goToPage(1, { y: 150 }));
+  const name = p.locator('.xpdf-field[aria-label="Full name"], .xpdf-field[name="Full name"], .xpdf-field[title="Full name"]').first();
+  await name.fill('Ada Lovelace');
+  await p.keyboard.press('Tab');
+  await until(p, () => window.doc.getFormValues().then((v) => v['Full name'] === 'Ada Lovelace'));
+  ok((await code(p)).includes("viewer.setFormField('Full name', 'Ada Lovelace')"), 'code');
+  await p.mouse.click(...(await point(p, 1, 300, 500)));
+  await p.click('[data-tool=sign]');
+  const b = await p.locator('.pad').boundingBox();
+  await p.mouse.move(b.x + 60, b.y + 110);
+  await p.mouse.down();
+  for (let i = 0; i < 40; i++) await p.mouse.move(b.x + 60 + i * 8 + Math.sin(i / 2) * 22, b.y + 95 - Math.cos(i / 2) * 30);
+  await p.mouse.up();
+  await p.click('dialog button[type=submit]');
+  await p.mouse.move(...(await point(p, 1, 150, 535)));
+  await p.mouse.click(...(await point(p, 1, 150, 535)));
+  await hasMore(p, 1, 'stamp', 0);
+  await p.waitForTimeout(400);
+  await p.screenshot({ path: `${out}/e2e-signed.png` });
+});
+
+await check('downloads what was made', async () => {
+  const [d] = await Promise.all([p.waitForEvent('download'), p.click('.save')]);
+  const bytes = [...(await readFile(await d.path()))];
+  const got = await p.evaluate(async (b) => {
+    const re = await window.PDF.open(new Uint8Array(b));
+    const all = await re.getAnnotations();
+    return [(await re.getFormValues())['Full name'], all.some((a) => a.type === 'stamp'), all.filter((a) => a.type === 'ink').length];
+  }, bytes);
+  is(got, ['Ada Lovelace', true, 2]);
+  return `${d.suggestedFilename()}, ${Math.round(bytes.length / 1024)} KB`;
+});
+
+await check('protects a copy, and asks for the password when it is opened', async () => {
+  await p.keyboard.press('ControlOrMeta+k');
+  await p.keyboard.type('password');
+  await p.keyboard.press('Enter');
+  await p.fill('dialog [name=password]', 'secret');
+  const [d] = await Promise.all([p.waitForEvent('download'), p.click('dialog button[type=submit]')]);
+  const path = await d.path();
+  const q = await start();
+  await q.click('.file');
+  const [chooser] = await Promise.all([q.waitForEvent('filechooser'), q.click('.menu button:has-text("Open a file")')]);
+  await chooser.setFiles({ name: 'locked.pdf', mimeType: 'application/pdf', buffer: await readFile(path) });
+  await q.fill('dialog [name=password]', 'wrong');
+  await q.keyboard.press('Enter');
+  await q.waitForSelector('dialog .intro:has-text("did not open it")');
+  await q.fill('dialog [name=password]', 'secret');
+  await q.keyboard.press('Enter');
+  await q.waitForFunction(() => document.querySelector('.file-name').textContent === 'locked.pdf');
+  is(await q.evaluate(() => window.doc.getFormValues().then((v) => v['Full name'])), 'Ada Lovelace');
+  await q.close();
+});
+
+// ---------------------------------------------------------------- editing
+
+const textOf = (page, i) => page.evaluate((n) => window.doc.getPage(n).getText().then((t) => t.replace(/\s+/g, ' ')), i);
+
+await check('corrects a word on the page', async () => {
+  await p.click('.modes [data-mode=edit]');
+  await p.evaluate(() => window.viewer.goToPage(2, { y: 150 }));
+  const w = (await words(p, 2, 'Teh main')).find((x) => x.text.includes('Teh'));
+  await p.mouse.click(...(await point(p, 2, w.x + 5, w.y + 6)));
+  const box = p.locator('.xpdf-inline');
+  await box.fill((await box.inputValue()).replace('Teh', 'The'));
+  await p.keyboard.press('Enter');
+  await until(p, () => window.doc.getPage(2).getText().then((t) => /March\.\s+The main/.test(t)));
+  ok((await code(p)).includes('replaceTextRange('), 'code');
+});
+
+await check('redacts the phone number for good', async () => {
+  await p.click('[data-tool=redact]');
+  const w = (await words(p, 2, 'Press contact')).filter((x) => /\d/.test(x.text));
+  await drag(p, await point(p, 2, w[0].x + 0.5, w[0].y + 6), await point(p, 2, w.at(-1).x + w.at(-1).width, w[0].y + 6));
+  await until(p, () => window.doc.getPage(2).getText().then((t) => !t.includes('7946')));
+  ok((await textOf(p, 2)).includes('Robin Vale'), 'keeps the rest');
+});
+
+await check('replaces text everywhere and undoes it', async () => {
+  await p.click('.dock button:has-text("Replace")');
+  await p.fill('dialog [name=find]', 'telescope');
+  await p.fill('dialog [name=to]', 'mirror');
+  await p.click('dialog button[type=submit]');
+  await p.waitForSelector('.toast:has-text("changed")');
+  ok((await textOf(p, 2)).includes('main mirror'), 'replaced');
+  await p.click('.toast button');
+  await until(p, () => window.doc.getPage(2).getText().then((t) => t.includes('main telescope')));
+});
+await p.screenshot({ path: `${out}/e2e-edit.png` });
+
+// ---------------------------------------------------------------- pages
+
+await check('reorders, rotates and deletes pages', async () => {
+  await p.click('.modes [data-mode=pages]');
+  await p.waitForSelector('.card canvas');
+  const first = await p.locator('.card[data-i="0"]').boundingBox();
+  const last = await p.locator('.card[data-i="4"]').boundingBox();
+  await drag(p, [last.x + 60, last.y + 60], [first.x + 4, first.y + 80], 10);
+  await until(p, () => window.doc.getPage(0).getText().then((t) => t.includes('Four lines')));
+  await p.click('.card[data-i="0"]'); // was selected by the drag
+  await p.click('.card[data-i="1"]');
+  await p.click('.card[data-i="0"]');
+  await p.click('.dock button:has-text("Rotate")');
+  await until(p, () => window.doc.getPage(0).rotation === 90 && window.doc.getPage(1).rotation === 90);
+  await p.click('.dock button:has-text("Delete")');
+  await until(p, () => window.doc.pageCount === 3 && document.querySelectorAll('.card').length === 3);
+  await p.click('.toast button');
+  await until(p, () => window.doc.pageCount === 5);
+  for (let i = 0; i < 2; i++) await p.click('.top [aria-label=Undo]');
+  await until(p, () => window.doc.getPage(0).getText().then((t) => t.includes('This document')));
+});
+
+await check('extracts pages into a file', async () => {
+  await p.click('.organizer', { position: { x: 5, y: 5 } });
+  await p.click('.card[data-i="1"]');
+  await p.click('.card[data-i="2"]', { modifiers: ['Shift'] });
+  const [d] = await Promise.all([p.waitForEvent('download'), p.click('.dock button:has-text("Extract")')]);
+  const n = await p.evaluate(async (b) => (await window.PDF.open(new Uint8Array(b))).pageCount, [...(await readFile(await d.path()))]);
+  is(n, 2);
+});
+await p.screenshot({ path: `${out}/e2e-pages.png` });
+await p.close();
+
+// ---------------------------------------------------------------- dropping a picture, narrow screens, zero configuration
+
+await check('places a dropped picture', async () => {
+  const q = await start();
+  const [x, y] = await point(q, 0, 300, 650);
+  await q.evaluate(async ([cx, cy]) => {
+    const c = Object.assign(document.createElement('canvas'), { width: 80, height: 40 });
+    c.getContext('2d').fillRect(0, 0, 80, 40);
+    const data = new DataTransfer();
+    data.items.add(new File([await new Promise((r) => c.toBlob(r))], 'logo.png', { type: 'image/png' }));
+    for (const type of ['dragenter', 'dragover', 'drop']) document.body.dispatchEvent(new DragEvent(type, { dataTransfer: data, clientX: cx, clientY: cy, bubbles: true, cancelable: true }));
+  }, [x, y]);
+  await hasMore(q, 0, 'stamp', 0);
+  const [a] = await annots(q, 0, 'stamp');
+  ok(Math.abs(a.rect.x + a.rect.width / 2 - 300) < 2 && Math.abs(a.rect.width / a.rect.height - 2) < 0.05, JSON.stringify(a.rect));
+  await q.close();
+});
+
+await check('fits a phone', async () => {
+  const q = await start('', 390);
+  is(await q.evaluate(() => document.documentElement.scrollWidth <= innerWidth && [...document.querySelectorAll('.top button, .dock button')].filter((b) => b.offsetParent).every((b) => b.getBoundingClientRect().right <= innerWidth + 1)), true, 'everything on screen');
+  await q.screenshot({ path: `${out}/e2e-phone.png` });
+  await q.close();
+});
+
+await check('runs without any setup on the main thread', async () => {
+  const q = await start('?engine=main');
+  ok(await q.evaluate(() => performance.getEntriesByType('resource').some((r) => r.name.includes('cdn.jsdelivr.net') && r.name.endsWith('pdfium.wasm'))), 'wasm from the CDN');
+  await q.close();
+});
+
+await check('logs nothing to the console', () => is(errors, []));
+console.log(failed ? `${failed} failed` : `all passed, screenshots in ${out}`);
 await browser.close();
-if (errors.length || !menuOk || sel !== 'Trace-based Just-in-Time Type' || clip !== sel || clipApi !== sel || dblWord !== 'Just-in-Time' || !line.startsWith('Trace-based') || !band || !band.inside || band.above || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);
+process.exit(failed ? 1 : 0);

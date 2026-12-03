@@ -1,5 +1,6 @@
 export const VIEWER_CSS = `
-.xpdf-viewer{--xpdf-accent:#0a6cff;position:relative;overflow:auto;background:var(--xpdf-bg,#e8e8ec);-webkit-overflow-scrolling:touch;outline:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-x pan-y;overscroll-behavior:contain}
+:where(.xpdf-viewer){--xpdf-accent:#0a6cff;position:relative}
+.xpdf-viewer{overflow:auto;background:var(--xpdf-bg,#e8e8ec);-webkit-overflow-scrolling:touch;outline:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:pan-x pan-y;overscroll-behavior:contain}
 .xpdf-viewer *{box-sizing:border-box}
 .xpdf-pages{display:flex;flex-direction:column;align-items:center;padding:var(--xpdf-gap,16px);gap:var(--xpdf-gap,16px);width:max-content;min-width:100%}
 .xpdf-row{display:flex;align-items:center;gap:var(--xpdf-gap,16px)}

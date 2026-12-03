@@ -1,93 +1,20 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="description" content="Read, annotate, fill in, sign, rewrite and reorganise PDFs in the browser. Open-source, built on PDFium." />
+    <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#17191c" media="(prefers-color-scheme: dark)" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='2' width='22' height='28' rx='3' fill='%2316181d'/%3E%3Cpath d='M9 19q4-9 7 0t7-3' fill='none' stroke='%23ffe45c' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
     <title>xpdfjs demo</title>
-    <link rel="stylesheet" href="./src/style.css" />
+    <script>
+      // before the first paint, so the theme does not flash
+      document.documentElement.dataset.theme = localStorage.theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    </script>
   </head>
   <body>
-    <header class="toolbar">
-      <div class="group">
-        <strong class="brand">xpdf<span>js</span></strong>
-        <label class="btn" title="Open PDF">Open<input id="file" type="file" accept="application/pdf" hidden /></label>
-        <button id="download" class="btn" title="Save &amp; download">Download</button>
-      </div>
-      <div class="group">
-        <button id="prev" class="icon" title="Previous page">‹</button>
-        <input id="pageNum" type="number" min="1" value="1" /> <span id="pageCount">/ –</span>
-        <button id="next" class="icon" title="Next page">›</button>
-      </div>
-      <div class="group">
-        <button id="zoomOut" class="icon" title="Zoom out">−</button>
-        <select id="zoom">
-          <option value="fit-width">Fit width</option>
-          <option value="fit-page">Fit page</option>
-          <option value="0.5">50%</option>
-          <option value="1">100%</option>
-          <option value="1.5">150%</option>
-          <option value="2">200%</option>
-        </select>
-        <button id="zoomIn" class="icon" title="Zoom in">+</button>
-      </div>
-      <div class="group search">
-        <input id="query" type="search" placeholder="Search…" />
-        <button id="findPrev" class="icon" title="Previous match">↑</button>
-        <button id="findNext" class="icon" title="Next match">↓</button>
-        <span id="hits"></span>
-      </div>
-      <div class="group tools" id="tools">
-        <button data-tool="select" class="active" title="Select text / annotations">Select</button>
-        <button data-tool="pan" title="Hand tool">Pan</button>
-        <button data-tool="highlight" title="Highlight text">Highlight</button>
-        <button data-tool="underline" title="Underline text">Underline</button>
-        <button data-tool="strikeout" title="Strike out text">Strike</button>
-        <button data-tool="ink" title="Freehand">Ink</button>
-        <button data-tool="rect" title="Rectangle">Rect</button>
-        <button data-tool="ellipse" title="Ellipse">Ellipse</button>
-        <button data-tool="note" title="Sticky note">Note</button>
-        <button data-tool="text" title="Text box">Text</button>
-        <button data-tool="redact" title="Redact text (permanent)">Redact</button>
-        <input id="color" type="color" value="#ffd400" title="Tool colour" />
-      </div>
-    </header>
-    <main>
-      <aside class="sidebar">
-        <nav class="tabs">
-          <button data-tab="thumbs" class="active">Pages</button>
-          <button data-tab="outline">Outline</button>
-          <button data-tab="annots">Notes</button>
-          <button data-tab="edit">Edit</button>
-          <button data-tab="info">Info</button>
-        </nav>
-        <section id="tab-thumbs" class="tab active"></section>
-        <section id="tab-outline" class="tab"></section>
-        <section id="tab-annots" class="tab"></section>
-        <section id="tab-edit" class="tab">
-          <h4>Page</h4>
-          <div class="row"><button id="rotate">Rotate 90°</button><button id="delete">Delete page</button></div>
-          <div class="row"><button id="addPage">Insert blank page</button></div>
-          <h4>Watermark</h4>
-          <div class="row"><input id="wmText" value="CONFIDENTIAL" /><button id="watermark">Apply</button></div>
-          <h4>Replace text</h4>
-          <div class="row"><input id="find" placeholder="find" /><input id="replace" placeholder="replace with" /></div>
-          <div class="row"><button id="replaceBtn">Replace on all pages</button></div>
-          <h4>Add text</h4>
-          <div class="row"><input id="stampText" value="Reviewed with xpdfjs" /><button id="addText">Add to page</button></div>
-          <h4>Stamp</h4>
-          <div class="row">
-            <select id="stampName"><option>Approved</option><option>Draft</option><option>Confidential</option><option>Final</option><option>NotApproved</option></select>
-            <button id="stamp">Stamp page</button>
-          </div>
-          <h4>Forms</h4>
-          <div id="forms"></div>
-          <p id="editStatus" class="muted"></p>
-        </section>
-        <section id="tab-info" class="tab"></section>
-      </aside>
-      <div id="viewer"></div>
-    </main>
-    <div id="selection" class="selection-pop" hidden></div>
-    <script type="module" src="./src/main.ts"></script>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
