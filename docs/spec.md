@@ -213,7 +213,8 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `close()` / `[Symbol.asyncDispose]()` | `Promise<void>` |
 
 `encrypt: { userPassword, ownerPassword, permissions?: Partial<Permissions> }` — AES-256.
-`incremental: true` appends an update section (keeps existing digital signatures valid).
+`incremental: true` appends an update section (keeps existing digital signatures valid). The original bytes, including
+replaced or redacted content, stay in the file. A normal save writes only what the document still uses.
 
 ## 6. `PDFPage`
 

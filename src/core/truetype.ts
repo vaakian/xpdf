@@ -13,10 +13,9 @@ export class TrueTypeFont {
   readonly canSubset: boolean;
 
   /** @param index Which font of a collection. */
-  constructor(
-    private readonly data: Uint8Array,
-    index = 0,
-  ) {
+  constructor(bytes: Uint8Array, index = 0) {
+    // a plain view: `slice()` of a Node Buffer would not copy
+    const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
     const base = this.view.getUint32(0) === TTCF ? this.view.getUint32(12 + index * 4) : 0;
     const n = this.view.getUint16(base + 4);

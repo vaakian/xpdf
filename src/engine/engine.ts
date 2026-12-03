@@ -254,8 +254,9 @@ export class EngineCore {
 
   /** Serialize the current state for {@link restoreDocument}. */
   snapshotDocument(docId: number): { bytes: Uint8Array; password: string } {
-    const bytes = this.save(docId);
-    return { bytes, password: this.doc(docId).password };
+    const d = this.doc(docId);
+    this.settle(d);
+    return { bytes: this.write(d.ptr), password: d.password };
   }
 
   createDocument(): number {
@@ -525,10 +526,14 @@ export class EngineCore {
   /** Commit pending content-stream edits for every loaded page. Overridden by subclasses. */
   protected flushEdits(_d: DocCtx): void {}
 
-  save(docId: number, opts: SaveOptions = {}): Uint8Array {
-    const d = this.doc(docId);
+  private settle(d: DocCtx): void {
     if (d.formHandle) this.m.FORM_ForceToKillFocus(d.formHandle);
     this.flushEdits(d);
+  }
+
+  save(docId: number, opts: SaveOptions = {}): Uint8Array {
+    const d = this.doc(docId);
+    this.settle(d);
     if (opts.encrypt) {
       const { userPassword, ownerPassword, permissions } = opts.encrypt;
       const ok = this.m.EPDF_SetEncryption(d.ptr, userPassword, ownerPassword, permissionBits(permissions));
@@ -538,21 +543,38 @@ export class EngineCore {
       if (!this.m.EPDF_RemoveEncryption(d.ptr)) throw new PDFError('SECURITY', 'Failed to remove encryption (owner access required)');
       d.password = '';
     }
+    const bytes = this.write(d.ptr, opts.incremental, opts.version);
+    return opts.incremental ? bytes : this.compact(bytes, d.password, opts.version);
+  }
+
+  private write(ptr: number, incremental?: boolean, version?: number): Uint8Array {
     const writer = this.m.PDFiumExt_OpenFileWriter();
     try {
       // FPDF_INCREMENTAL = 1, FPDF_NO_INCREMENTAL = 2
-      const flags = opts.incremental ? 1 : 2;
-      const ok = opts.version
-        ? this.m.FPDF_SaveWithVersion(d.ptr, writer, flags, opts.version)
-        : this.m.FPDF_SaveAsCopy(d.ptr, writer, flags);
+      const flags = incremental ? 1 : 2;
+      const ok = version ? this.m.FPDF_SaveWithVersion(ptr, writer, flags, version) : this.m.FPDF_SaveAsCopy(ptr, writer, flags);
       if (!ok) throw new PDFError('OPERATION_FAILED', 'Failed to save document');
       const size = this.m.PDFiumExt_GetFileWriterSize(writer);
-      return this.mem.scratch(size, (ptr) => {
-        this.m.PDFiumExt_GetFileWriterData(writer, ptr, size);
-        return this.mem.copyOut(ptr, size);
+      return this.mem.scratch(size, (buf) => {
+        this.m.PDFiumExt_GetFileWriterData(writer, buf, size);
+        return this.mem.copyOut(buf, size);
       });
     } finally {
       this.m.PDFiumExt_CloseFileWriter(writer);
+    }
+  }
+
+  /**
+   * PDFium writes every object made since the file was opened, including replaced page contents (and with them, text that
+   * was redacted later). It does leave out unused objects of the file it read, so a second pass removes them.
+   */
+  private compact(bytes: Uint8Array, password: string, version?: number): Uint8Array {
+    const { ptr, bufPtr } = this.load(bytes, password);
+    try {
+      return this.write(ptr, false, version);
+    } finally {
+      this.m.FPDF_CloseDocument(ptr);
+      this.mem.free(bufPtr);
     }
   }
 

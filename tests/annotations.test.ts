@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { PDF, type PDFDocument } from '../src';
 import { fixture, pixel } from './helpers';
@@ -106,6 +107,39 @@ describe('annotations', () => {
 });
 
 describe('redaction', () => {
+  /** Everything in the file that can be read, unpacked. */
+  const contents = (pdf: Uint8Array) =>
+    [...Buffer.from(pdf).toString('latin1').matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)]
+      .map(([, s]) => {
+        try {
+          return inflateSync(Buffer.from(s, 'latin1')).toString('latin1');
+        } catch {
+          return s;
+        }
+      })
+      .join('\n');
+
+  it('leaves no trace of redacted text in the file', async () => {
+    const doc = await PDF.create();
+    const page = await doc.addPage({ width: 300, height: 200 });
+    await page.addText('SECRET', { x: 10, y: 10 });
+    await page.addText('public', { x: 10, y: 90 });
+    const secret = /SECRET|534543524554/i;
+    expect(contents(await doc.save())).toMatch(secret);
+    await page.redact([{ x: 0, y: 0, width: 300, height: 50 }]);
+    expect(contents(await doc.save())).not.toMatch(secret);
+    expect(await (await PDF.open(await doc.save())).getPage(0).getText()).toContain('public');
+  });
+
+  it('does not keep replaced page contents', async () => {
+    const doc = await PDF.create();
+    const page = await doc.addPage({ width: 300, height: 200 });
+    for (let i = 0; i < 10; i++) await page.drawLine({ x: 0, y: i }, { x: 99, y: i });
+    expect(contents(await doc.save()).split('\n').filter((l) => / l/.test(l) && / m/.test(l)).length).toBeLessThanOrEqual(10);
+    const locked = await PDF.open(await doc.save({ encrypt: { userPassword: 'a', ownerPassword: 'b' } }), { password: 'a' });
+    expect(locked.pageCount).toBe(1);
+  });
+
   it('permanently removes text', async () => {
     const doc = await PDF.open(fixture('tracemonkey.pdf'));
     const page = doc.getPage(0);

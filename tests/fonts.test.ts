@@ -19,6 +19,13 @@ describe('TrueType subsets', () => {
     expect(small.has('b')).toBe(false);
     expect(small.width('好', 10)).toBe(10);
   });
+
+  it('reads fonts from Node buffers without touching them', () => {
+    const plain = blockFont(CHARS);
+    const pooled = Buffer.concat([Buffer.alloc(8), plain]).subarray(8);
+    expect(new TrueTypeFont(pooled).subset('a好', 'ABCDEF').data).toEqual(new TrueTypeFont(plain).subset('a好', 'ABCDEF').data);
+    expect(new Uint8Array(pooled)).toEqual(new Uint8Array(plain));
+  });
 });
 
 describe('fallback fonts', () => {

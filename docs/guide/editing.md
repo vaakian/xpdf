@@ -95,6 +95,9 @@ await page.applyRedactions();
 Redaction **removes** the underlying text, images and vector content, so it is
 not just a black box drawn on top.
 
+Save with the default options afterwards. `save({ incremental: true })` appends to the
+original file, so the redacted content would still be in it.
+
 ## Attachments
 
 ```ts

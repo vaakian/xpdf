@@ -870,7 +870,8 @@ export class AnnotationEngine extends TextEngine {
       this.setStr(a, 'NM', newId());
       this.setRect(docId, index, a, rect);
       this.m.FPDFAnnot_SetFlags(a, 4);
-      this.m.EPDFAnnot_SetBorderStyle(a, 1, input.borderWidth ?? (input.borderColor ? 1 : 0));
+      const border = input.borderWidth ?? (input.borderColor ? 1 : 0);
+      this.m.EPDFAnnot_SetBorderStyle(a, 1, border && Math.max(1, Math.round(border))); // PDFium cuts off decimals when it redraws a field
       const mk = (which: number, color: typeof input.borderColor) => {
         if (!color) return;
         const c = parseColor(color);

@@ -48,7 +48,7 @@ export async function loadPdfium(options: WasmOptions = {}): Promise<PdfiumModul
   else if (options.wasmUrl) binary = await fetchBinary(options.wasmUrl);
   else if (isNode) binary = await loadNodeWasm();
   else binary = await fetchBinary(DEFAULT_PDFIUM_WASM_URL);
-  const wasmBinary = binary instanceof Uint8Array ? binary.slice().buffer : binary;
+  const wasmBinary = binary instanceof Uint8Array ? new Uint8Array(binary).buffer : binary;
   const module = await init({ wasmBinary } as any);
   module.PDFiumExt_Init();
   return module;
