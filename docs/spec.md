@@ -101,8 +101,10 @@ try { await PDF.open(bytes) } catch (e) {
 |---|---|
 | `PDF.init(options?: { wasmUrl?, wasmBinary? }): Promise<void>` | Configure where `pdfium.wasm` comes from (optional). Browser default: jsDelivr CDN pinned to the bundled version. Node default: read from `node_modules`. |
 | `PDF.useWorker(worker: Worker, options?): Promise<void>` | Route all subsequent calls through a worker running `xpdfjs/worker`. |
-| `PDF.open(source: PDFSource, { password? }): Promise<PDFDocument>` | Open a document. |
+| `PDF.open(source: PDFSource, { password?, onProgress?, signal?, fetch? }): Promise<PDFDocument>` | Open a document. `onProgress({ loaded, total? })`, `signal` and `fetch` (headers, credentials…) apply to downloads. |
 | `PDF.create(): Promise<PDFDocument>` | New empty document. |
+| `PDF.fromImages(images: Iterable<PDFSource>, { size?: 'fit' \| PaperName, margin?, dpi? }): Promise<PDFDocument>` | One image per page. PNG and JPEG everywhere; in browsers also WebP, AVIF, GIF… |
+| `PDF.encodePNG(image: RenderedImage): Promise<Uint8Array>` | Encode pixels from `render()` / `extractImage()`. |
 | `PDF.merge(sources: (PDFSource \| PDFDocument)[]): Promise<PDFDocument>` | Concatenate documents into a new one. |
 
 `PDFSource = string | URL | ArrayBuffer | ArrayBufferView | Blob | Response`.
@@ -144,6 +146,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `getMetadata()` | `Promise<Metadata>` — `title, author, subject, keywords, creator, producer, creationDate, modDate` + custom keys |
 | `setMetadata(meta)` | `Promise<void>` — `undefined`/`null` values delete keys |
 | `setLanguage(lang)` | `Promise<void>` |
+| `getSignatures()` | `Promise<Signature[]>` — `{ subFilter, reason?, time?, contents, byteRange, coversDocument, docMDP? }`. `coversDocument: false` means bytes were appended after signing. Certificates are not validated. |
 | `unlock(ownerPassword)` | `Promise<boolean>` — upgrade to owner permissions |
 
 `Permissions` = `{ print, modify, copy, annotate, fillForms, extractForAccessibility, assemble, printHighQuality, raw }`.
@@ -157,28 +160,41 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `searchIter(query, SearchOptions & { startPage? })` | `AsyncGenerator<SearchMatch>` — incremental, cancellable with `break` |
 | `getOutline()` | `Promise<OutlineItem[]>` |
 | `setOutline(items: OutlineInput[])` | `Promise<void>` — replaces the outline. `target`: page index or URL |
+| `getNamedDestinations()` | `Promise<Record<string, LinkTarget>>` |
 
 ### 5.5 Editing
 
 | Method | Returns |
 |---|---|
 | `loadFont(ttf: Uint8Array \| ArrayBuffer)` | `Promise<number>` font id for `addText({ font })` (embedded as CID font; any script) |
+| `measureText(text, { font?, fontSize?, maxWidth?, lineHeight? })` | `Promise<TextMetrics>` — `{ width, height, lines }`, wrapped when `maxWidth` is given |
 | `addWatermark(text, { fontSize?, color?, opacity?, rotation?, font?, pages? })` | `Promise<void>` |
+| `addHeaderFooter({ header?, footer?, fontSize?, font?, color?, margin?, startAt?, pages? })` | `Promise<void>` — `header` / `footer` = `{ left?, center?, right? }`; `{page}`, `{pages}`, `{title}`, `{date}` are substituted |
+| `snapshot()` / `restore(snapshot)` | remember the document's state and return to it: undo for any edit. Document and page objects stay valid |
 | `replaceText(search, replacement, { matchCase?, wholeWord?, fallbackFont? })` | `Promise<ReplaceTextResult>` — `{ replaced, skipped }` summed over pages |
 | `redactText(query)` | `Promise<number>` — permanently removes every occurrence |
 | `flatten({ forPrint? })` | `Promise<void>` — bake annotations & form fields into content |
 
-### 5.6 Forms
+### 5.6 Annotations
+
+| Method | Returns |
+|---|---|
+| `getAnnotations({ all? })` | `Promise<Annotation[]>` of every page (links, widgets and pop-ups only with `all`) |
+| `exportAnnotations()` | `Promise<AnnotationExport[]>` — JSON-safe, stamps include their artwork |
+| `importAnnotations(items)` | `Promise<Annotation[]>` — same ids are replaced |
+
+### 5.7 Forms
 
 | Method | Returns |
 |---|---|
 | `getFormFields()` | `Promise<FormField[]>` |
 | `setFormField(name, value: string \| boolean)` | `Promise<void>` — text/choice: string; checkbox: boolean; radio: export value |
 | `fillForm(values: Record<string, string \| boolean>)` | `Promise<void>` |
+| `getFormValues()` | `Promise<Record<string, string \| boolean>>` — the inverse of `fillForm` |
 
-`FormField` = `{ name, type: 'text'|'checkbox'|'radio'|'combobox'|'listbox'|'button'|'signature'|'unknown', value, checked?, options?, readOnly, required, multiline?, password?, exportValue?, widgets: { pageIndex, rect, annotationId }[] }`.
+`FormField` = `{ name, type: 'text'|'checkbox'|'radio'|'combobox'|'listbox'|'button'|'signature'|'unknown', value, checked?, options?, readOnly, required, label?, multiline?, password?, maxLength?, fontSize?, editable?, exportValue?, widgets: { pageIndex, rect, annotationId }[] }`.
 
-### 5.7 Attachments
+### 5.8 Attachments
 
 | Method | Returns |
 |---|---|
@@ -187,7 +203,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `addAttachment(name, data: Uint8Array \| ArrayBuffer \| string, { description? })` | `Promise<void>` |
 | `removeAttachment(attachment)` | `Promise<boolean>` |
 
-### 5.8 Output & lifecycle
+### 5.9 Output & lifecycle
 
 | Method | Returns |
 |---|---|
@@ -210,7 +226,8 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 |---|---|
 | `render(RenderOptions)` | `Promise<RenderedImage>` — `{ width, height, data: Uint8ClampedArray (RGBA) }`, compatible with `new ImageData(data, width, height)` |
 | `toPNG(RenderOptions)` | `Promise<Uint8Array>` |
-| `toBlob(RenderOptions)` | `Promise<Blob>` (`image/png`) |
+| `toBlob(RenderOptions & { type?, quality? })` | `Promise<Blob>` — `image/png` (default); `image/jpeg` and `image/webp` in browsers |
+| `renderAnnotation(id, { scale? })` | `Promise<RenderedImage & { rect }>` — one annotation on a transparent background |
 | `renderToCanvas(canvas, RenderOptions)` | `Promise<RenderedImage>` — resizes the canvas |
 
 `RenderOptions`:
@@ -225,6 +242,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `background` | `'#ffffff'` | any `ColorInput` or `'transparent'` |
 | `annotations` | `true` | |
 | `forms` | `true` | |
+| `hideAnnotations` | | ids to leave out |
 | `grayscale`, `printing`, `noSmoothing` | `false` | |
 
 ### 6.3 Geometry
@@ -233,6 +251,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 |---|---|
 | `getBox(name = 'crop')` / `setBox(name, PdfBox)` | `media | crop | bleed | trim | art`, raw user space |
 | `toPdfPoint(point)` / `fromPdfPoint(point)` | page space ⇄ PDF user space |
+| `crop(rect)` | show only this area (page space); content outside is hidden, not removed |
 | `setRotation(r)` / `rotate(delta)` | |
 | `delete()` / `moveTo(index)` | |
 
@@ -247,6 +266,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `getSelection(from, to)` | `Promise<TextRange \| null>` — caret-accurate selection between two points (same algorithm as the viewer) |
 | `getTextInRect(rect)` | `Promise<string>` — marquee selection |
 | `search(query, SearchOptions)` | `Promise<SearchMatch[]>` |
+| `getStructure()` | `Promise<StructureElement[]>` — headings, paragraphs, tables and figures (`alt`) of tagged PDFs in reading order |
 | `getLinks()` | `Promise<PageLink[]>` — link annotations + URLs detected in text |
 
 * `TextChar` = `{ text, rect, fontSize, angle, generated, hyphen? }` (`generated` = synthesized space/line break; `hyphen` = end-of-line word break).
@@ -272,7 +292,9 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `addInk(strokes: Point[][], { color?, width?, opacity? })` | `Promise<Annotation>` |
 | `addShape('square' \| 'circle', rect, { color?, fillColor?, width?, opacity? })` | `Promise<Annotation>` |
 | `addLine(start, end, { color?, width?, arrow? })` | `Promise<Annotation>` |
-| `addStamp(rect, StampName \| pngOrJpegBytes)` | `Promise<Annotation>` |
+| `addStamp(rect, StampName \| bytes)` | `Promise<Annotation>` — own artwork as PNG, JPEG or (vector) PDF |
+| `reply(to, text, { author? })` | `Promise<Annotation>` — comment thread; replies carry `inReplyTo` and are not drawn |
+| `getAnnotationAppearance(id)` | `Promise<Uint8Array \| null>` — the artwork as a single-page PDF |
 | `addLink(rect, url \| { pageIndex })` | `Promise<Annotation>` |
 | `flatten({ forPrint? })` | `Promise<void>` |
 
@@ -289,17 +311,20 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 | `line` | `start`, `end` | `borderWidth`, `lineEndings: [LineEnding, LineEnding]` |
 | `polygon` `polyline` | `vertices` | `fillColor`, `borderWidth` |
 | `ink` | `inkList` | `borderWidth` |
-| `stamp` | `rect` | `icon` (`Approved`, `Draft`, `Confidential`, …), `image` (PNG/JPEG) |
+| `stamp` | `rect` | `icon` (`Approved`, `Draft`, `Confidential`, …), `image` (PNG/JPEG/PDF) |
 | `link` | `rect` + (`url` \| `pageIndex`) | |
 | `redact` | `rects` | `fillColor`, `overlayText` |
 | `caret` | `rect` | |
 
-Common optional fields: `id`, `color`, `opacity`, `contents`, `author`, `subject`, `flags`.
+Common optional fields: `id`, `color`, `opacity`, `contents`, `author`, `subject`, `flags`, `inReplyTo`.
+For `freetext`, `color` is the background.
 
-`Annotation` (read model): `{ id, type, pageIndex, rect, color?, fillColor?, opacity, borderWidth?, contents?, author?, subject?, modified?, created?, flags, rects?, inkList?, line?, vertices?, fontSize?, fontColor?, textAlign?, icon?, target?, fieldName? }`.
+`Annotation` (read model): `{ id, type, pageIndex, rect, color?, fillColor?, opacity, borderWidth?, contents?, author?, subject?, modified?, created?, flags, rects?, inkList?, line?, lineEndings?, vertices?, fontSize?, fontColor?, textAlign?, icon?, target?, fieldName?, inReplyTo?, overlayText? }`.
+`annotationToInput(annotation)` converts it back to an `AnnotationInput` (duplicate, move to another page, re-create).
 
-`AnnotationPatch`: `rect, color, fillColor (null clears), opacity, contents, author, subject, borderWidth, flags, rects, inkList, text, fontSize, fontColor`.
-Changing `rect` of a markup annotation moves its quads with it.
+`AnnotationPatch`: `rect, color, fillColor (null clears), opacity, contents, author, subject, borderWidth, flags, rects, inkList, line, lineEndings, vertices, text, fontSize, fontColor, textAlign`.
+Changing `rect` moves and scales whatever the annotation consists of: ink strokes, line ends, vertices, stamp artwork.
+Markup quads are moved, not scaled.
 
 ### 6.6 Redaction
 
@@ -317,27 +342,43 @@ Redaction removes content from the file — the text is no longer extractable af
 |---|---|
 | `getObjects()` | `Promise<PageObject[]>` — `{ index, type: 'text'\|'path'\|'image'\|'shading'\|'form', bounds, text?, fontName?, fontSize?, fillColor?, strokeColor?, imageSize? }` |
 | `removeObject(index)` / `moveObject(index, dx, dy)` | `Promise<void>` |
+| `updateObject(index, { bounds?, fill?, stroke?, strokeWidth?, opacity? })` | `Promise<void>` — move, scale, recolour |
 | `extractImage(index)` / `extractImages()` | decoded RGBA |
-| `addText(text, AddTextOptions)` | `Promise<number>` object index. `{ x, y, fontSize?, font?, color?, opacity?, rotation?, lineHeight? }` — `(x, y)` = top-left of the first line; `\n` = new line |
+| `addText(text, AddTextOptions)` | `Promise<number>` object index. `{ x, y, fontSize?, font?, color?, opacity?, rotation?, lineHeight?, maxWidth?, align? }` — `(x, y)` = top-left of the first line; `\n` = new line; `maxWidth` wraps (also CJK); `align` works inside `maxWidth`, or around `x` without it |
 | `addImage(pngOrJpeg, rect, { opacity? })` | `Promise<number>` |
 | `drawRect(rect, DrawOptions)` / `drawEllipse(rect, DrawOptions)` | `Promise<number>` |
 | `drawPath(points, DrawOptions & { close? })` / `drawLine(from, to, opts)` | `Promise<number>` |
 | `addWatermark(text, opts)` | `Promise<void>` |
 | `replaceText(search, replacement, opts)` | `Promise<ReplaceTextResult>` |
+| `replaceTextRange({ start, length }, replacement, { fallbackFont? })` | `Promise<ReplaceTextResult>` — rewrite characters of `getTextLayout()`; `''` deletes |
 
 `DrawOptions` = `{ fill?: ColorInput | null, stroke?: ColorInput | null, strokeWidth?, opacity? }`.
 `StandardFont` = the 14 base fonts (`Helvetica`, `Times-Roman`, `Courier`, … bold/italic variants, `Symbol`, `ZapfDingbats`).
 
-**Text replacement semantics.** Each match is removed glyph-precisely
-(redaction of just those glyphs), and the replacement is drawn at the original
-baseline with the original size, angle and fill color. The original embedded font is
-reused if it can render every replacement character (xpdfjs checks each glyph by
-rendering it). Otherwise `fallbackFont` is used: Helvetica by default, or any
-`loadFont()` id. Text after the match is **not reflowed**.
+**Text replacement semantics.** Each match is removed glyph by glyph and the replacement is drawn at the original
+baseline with the original size, angle and fill colour. The embedded font is reused if it can render every replacement
+character (xpdfjs checks each glyph by rendering it). Otherwise `fallbackFont` is used; by default that is the standard
+font closest to the original (serif, sans or mono, bold, italic). Pass a `loadFont()` id for other scripts.
+
+The rest of the **line** is re-spaced: small differences go into the word spaces, so justified text stays justified.
+Longer text first uses free space after the line, then tighter spaces, then slightly condensed glyphs. Text never moves
+to another line. Reading order is kept, so search, selection and extraction keep working on the result.
 
 ### 6.8 Forms
 
-`addFormField({ type: 'text' | 'checkbox', name, rect, value?, fontSize? })` → `Promise<FormField>`.
+| Method | Returns |
+|---|---|
+| `getFormFields()` | `Promise<FormField[]>` with a widget on this page |
+| `addFormField(FormFieldInput)` | `Promise<FormField>` |
+
+| `type` | fields |
+|---|---|
+| `text` | `rect`, `value?`, `multiline?`, `maxLength?`, `fontSize?`, `fontColor?` |
+| `checkbox` | `rect`, `value?: boolean` |
+| `radio` | `buttons: { value, rect }[]`, `value?` |
+| `combobox` `listbox` | `rect`, `options: string[]`, `value?`, `fontSize?`, `fontColor?` |
+
+All types: `name` (unique), `required?`, `readOnly?`, `borderColor?`, `backgroundColor?`, `borderWidth?`.
 
 ## 7. `PDFViewer`
 

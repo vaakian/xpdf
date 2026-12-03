@@ -485,7 +485,7 @@ export class PDFPage {
    * Rewrite text. Each occurrence of `search` is removed glyph-precisely and `replacement`
    * is drawn at the same baseline, size, angle and colour — in the original embedded font
    * when it has the required glyphs, otherwise in `fallbackFont` (default Helvetica; pass a
-   * `doc.loadFont()` id for CJK). Surrounding text is not reflowed.
+   * `doc.loadFont()` id for CJK). The rest of the line is re-spaced to make room.
    */
   replaceText(
     search: string,
