@@ -54,6 +54,7 @@ text layer, so the highlight always sits exactly on the glyphs, at any zoom and 
 | drag | select (works across pages; auto-scrolls at the edges) |
 | double-click / triple-click | word / line |
 | Shift+click | extend the selection |
+| right-click (Ctrl+click on macOS) | the browser's own text menu for the selection: Copy, Search, Look Up… |
 | Ctrl/⌘+C · Ctrl/⌘+A · Esc | copy · select page · clear |
 
 ```ts
@@ -64,6 +65,17 @@ await viewer.selectText(match.pageIndex, match.start, match.start + match.length
 viewer.clearSelection();
 
 new PDFViewer(el, { selectionColor: 'rgba(255, 120, 0, .35)' });   // or textSelection: false
+```
+
+Right-clicking a word outside the selection selects it on macOS; on other platforms it clears the selection.
+To show your own menu instead, handle the standard event:
+
+```ts
+el.addEventListener('contextmenu', (e) => {
+  if (!viewer.getSelectedText()) return;
+  e.preventDefault();
+  showMyMenu(e.clientX, e.clientY);
+});
 ```
 
 Clicking an annotation (without dragging) selects it, and Delete removes it.

@@ -147,6 +147,8 @@ export class PDFViewer {
   private sel: SelectionState | null = null;
   /** Pages whose highlight canvas currently shows something. */
   private painted = new Set<number>();
+  /** Invisible DOM copy of the selected text, placed under the pointer for the native context menu. */
+  private menuProxy: HTMLDivElement | null = null;
   private cleanup: (() => void)[] = [];
   private destroyed = false;
   /** Multi-click tracking (pointerdown's `detail` is unreliable across browsers). */
@@ -252,6 +254,7 @@ export class PDFViewer {
   private layout(): void {
     const doc = this._doc;
     const d = this.container.ownerDocument;
+    this.removeMenuProxy();
     this.pagesEl.textContent = '';
     this.views = [];
     this.painted.clear();
@@ -705,6 +708,7 @@ export class PDFViewer {
   }
 
   private setSelection(next: SelectionState | null, emit = true): void {
+    this.removeMenuProxy();
     const before = new Set(this.selectionPages());
     this.sel = next;
     for (const p of this.selectionPages()) before.add(p);
@@ -719,6 +723,58 @@ export class PDFViewer {
       pageIndex: selection ? selection.ranges[0].pageIndex : null,
       selection,
     });
+  }
+
+  // ------------------------------------------------------------------ native context menu
+
+  /**
+   * Runs on the press that is about to open the context menu. The selection only exists on canvas,
+   * so the browser would offer its image menu; instead we put a transparent element holding the
+   * selected text under the pointer and select it, which yields the browser's own text menu
+   * (Copy, Look Up, Search, Translate…). "Copy" goes through the regular `copy` handler.
+   */
+  private prepareContextMenu(v: PageView | undefined, e: PointerEvent): void {
+    if (!this.options.textSelection) return;
+    const p = v && this.toPagePoint(v, e, false);
+    const range = v && this.pageRange(v.page.index);
+    const inside =
+      !!p &&
+      !!range &&
+      !!v.layout &&
+      rangeRects(v.layout, range[0], range[1]).some((r) => p.x >= r.x && p.x <= r.x + r.width && p.y >= r.y && p.y <= r.y + r.height);
+    if (!inside) {
+      // elsewhere: links keep their own menu; otherwise macOS selects the word under the pointer
+      // and other platforms drop the selection (same as Chrome's PDF viewer)
+      if (this._tool !== 'select' || (e.target as HTMLElement).closest?.('.xpdf-link-layer a')) return;
+      const ch = isMac() && p && v.layout ? charAt(v.layout, p) : -1;
+      if (!v?.layout || ch < 0 || !v.layout.chars[ch].text.trim()) return this.clearSelection();
+      const pageIndex = v.page.index;
+      const [start, end] = wordRange(v.layout, ch);
+      this.setSelection({ anchor: { pageIndex, offset: start }, focus: { pageIndex, offset: end } });
+    }
+    const text = this.getSelectedText();
+    const domSelection = this.container.ownerDocument.getSelection();
+    if (!v || !text || !domSelection) return;
+    const el = this.container.ownerDocument.createElement('div');
+    el.className = 'xpdf-menu-proxy';
+    el.setAttribute('aria-hidden', 'true');
+    el.textContent = text;
+    const box = v.el.getBoundingClientRect();
+    // the pointer ends up over the first glyph of the (24px) proxy text
+    el.style.left = `${e.clientX - box.left - 4}px`;
+    el.style.top = `${e.clientY - box.top - 12}px`;
+    v.el.appendChild(el);
+    this.menuProxy = el;
+    domSelection.selectAllChildren(el);
+  }
+
+  private removeMenuProxy(): void {
+    const el = this.menuProxy;
+    if (!el) return;
+    this.menuProxy = null;
+    const s = el.ownerDocument.getSelection();
+    if (s && el.contains(s.anchorNode)) s.removeAllRanges();
+    el.remove();
   }
 
   // ------------------------------------------------------------------ annotations
@@ -884,6 +940,8 @@ export class PDFViewer {
 
     // I-beam cursor over text
     const onHover = (e: PointerEvent) => {
+      // the menu is closed: stop covering the page, but keep the DOM selection for a pending menu command
+      if (!e.buttons && this.menuProxy) this.menuProxy.style.pointerEvents = 'none';
       if (e.buttons || this._tool !== 'select' || !this.options.textSelection) return;
       const v = this.viewAt(e.target);
       const overLink = (e.target as HTMLElement).closest?.('.xpdf-link-layer a');
@@ -895,12 +953,18 @@ export class PDFViewer {
     this.cleanup.push(() => c.removeEventListener('pointermove', onHover));
 
     const onDown = (e: PointerEvent) => {
+      const v = this.viewAt(e.target); // before the proxy (a possible target) is detached
+      this.removeMenuProxy();
+      // Ctrl+click is a secondary click on macOS
+      if (e.pointerType !== 'touch' && (e.button === 2 || (e.button === 0 && e.ctrlKey && isMac()))) {
+        c.focus({ preventScroll: true });
+        return this.prepareContextMenu(v, e);
+      }
       if (e.button !== 0) return;
       const onLink = (e.target as HTMLElement).closest?.('.xpdf-link-layer a');
       if (onLink && (this._tool === 'select' || this._tool === 'pan')) return;
       c.focus({ preventScroll: true });
       if (this._tool === 'pan') return this.startPan(e);
-      const v = this.viewAt(e.target);
       if (!v) {
         if (this._tool === 'select') this.clearSelection();
         return;
@@ -1203,6 +1267,7 @@ export class PDFViewer {
   /** Remove the viewer from the DOM and release resources (closes documents it opened). */
   async destroy(): Promise<void> {
     this.destroyed = true;
+    this.removeMenuProxy();
     this.cleanup.forEach((f) => f());
     this.resizeObs?.disconnect();
     this.container.classList.remove('xpdf-viewer');
@@ -1212,6 +1277,8 @@ export class PDFViewer {
     this.listeners.clear();
   }
 }
+
+const isMac = () => /Mac/.test(globalThis.navigator?.platform ?? '');
 
 function rectOf(a: Point, b: Point): Rect {
   return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), width: Math.abs(a.x - b.x), height: Math.abs(a.y - b.y) };

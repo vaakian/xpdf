@@ -64,6 +64,26 @@ await page.keyboard.press('ControlOrMeta+KeyC');
 const clip = await page.evaluate(() => window.__copied ?? '');
 const clipApi = await page.evaluate(async () => (await window.viewer.copySelection(), navigator.clipboard.readText()));
 
+// right-click inside the selection: the native menu must see the selected text in the DOM
+await page.evaluate(() => document.addEventListener('contextmenu', (e) => {
+  window.__menu = { onProxy: e.target.className === 'xpdf-menu-proxy', text: getSelection().toString() };
+}));
+const wordAt = (w) => toClient(w.x + w.width / 2, midY);
+await page.mouse.click(...wordAt(t.w[1]), { button: 'right' });
+const menu = await page.evaluate(() => ({ ...window.__menu, dom: getSelection().toString(), kept: window.viewer.getSelectedText() }));
+await page.evaluate(() => (window.__copied = ''));
+await page.evaluate(() => document.execCommand('copy')); // what the menu's Copy item does
+menu.copied = await page.evaluate(() => window.__copied);
+// right-click on another word: selects it on macOS, clears the selection elsewhere
+await page.mouse.click(...wordAt(t.w[4]), { button: 'right' });
+const menuOutside = await page.evaluate(() => ({ mac: /Mac/.test(navigator.platform), text: window.viewer.getSelectedText(), dom: getSelection().toString() }));
+// a plain click at the same spot (on top of the proxy) clears everything
+await page.mouse.click(...wordAt(t.w[4]));
+await until(page, () => !window.viewer.getSelectedText() && !document.querySelector('.xpdf-menu-proxy') && !getSelection().toString());
+const menuOk =
+  menu.onProxy && [menu.text, menu.dom, menu.kept, menu.copied].every((x) => x === sel) &&
+  menuOutside.text === menuOutside.dom && (menuOutside.mac ? /^\S+$/.test(menuOutside.text) : menuOutside.text === '');
+
 // double-click = word, triple-click = line
 await page.waitForTimeout(500);
 await page.mouse.dblclick(...toClient(t.w[1].x + t.w[1].width / 2, midY));
@@ -172,6 +192,6 @@ await p2.keyboard.press('Delete');
 await until(p2, (id) => window.doc.getPage(0).getAnnotations().then((l) => !l.some((a) => a.id === id)), shape);
 await p2.screenshot({ path: `${out}/e2e-4-main-thread-edits.png` });
 
-console.log(JSON.stringify({ hits, selected: sel, band, clip, clipApi, dblWord, line, cursor, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
+console.log(JSON.stringify({ hits, selected: sel, band, clip, clipApi, dblWord, line, cursor, menu, menuOutside, saved, wasmFromCdn, rotatedDims, redacted: wordText, errors }, null, 2));
 await browser.close();
-if (errors.length || sel !== 'Trace-based Just-in-Time Type' || clip !== sel || clipApi !== sel || dblWord !== 'Just-in-Time' || !line.startsWith('Trace-based') || !band || !band.inside || band.above || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);
+if (errors.length || !menuOk || sel !== 'Trace-based Just-in-Time Type' || clip !== sel || clipApi !== sel || dblWord !== 'Just-in-Time' || !line.startsWith('Trace-based') || !band || !band.inside || band.above || saved.annots < 3 || !wasmFromCdn || !rotatedDims) process.exit(1);

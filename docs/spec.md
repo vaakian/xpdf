@@ -383,7 +383,7 @@ Styling: the viewer injects one `<style>` (`VIEWER_CSS`); override `--xpdf-bg`,
 
 ### 7.1 Text selection model
 
-The viewer has **no DOM text layer**. Text selection works like this:
+The viewer has **no DOM text layer** (only a short-lived proxy for the context menu, see *Interaction*). Text selection works like this:
 
 1. **Geometry.** For each visible page, `page.getTextLayout()` is fetched once. It holds PDFium's own glyph boxes,
    the same data used to render, so selection can't drift from the glyphs.
@@ -398,6 +398,10 @@ The viewer has **no DOM text layer**. Text selection works like this:
    - Double-click selects a word, triple-click a line, Shift+click extends the selection.
    - The pointer becomes an I-beam over text.
    - Ctrl/⌘+A selects the current page. Ctrl/⌘+C copies (`copy` event) and Esc clears.
+   - Right-click opens the browser's **native** text menu. On the press, a transparent element holding the selected
+     text (`.xpdf-menu-proxy`) is placed under the pointer and selected in the DOM. It is removed on the next press or
+     selection change. Outside the selection, macOS selects the word under the pointer and other platforms clear the
+     selection; links keep their own menu. Call `preventDefault()` on `contextmenu` to show a custom menu.
 5. **Text.** Copied text uses `\n` between lines. End-of-line hyphens are removed when the selection continues on the
    next line (`com-` + `pile` → `compile`).
 

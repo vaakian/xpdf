@@ -12,6 +12,8 @@ export const VIEWER_CSS = `
 .xpdf-ui-layer{z-index:4;pointer-events:none}
 .xpdf-ui-layer svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 .xpdf-ui-layer .xpdf-sel-box{position:absolute;outline:2px solid #1a73e8;outline-offset:2px;border-radius:2px}
+.xpdf-menu-proxy{position:absolute;z-index:5;width:24px;height:24px;overflow:hidden;font:24px/24px sans-serif;white-space:pre;color:transparent;cursor:inherit;user-select:text;-webkit-user-select:text}
+.xpdf-menu-proxy::selection{color:transparent;background:transparent}
 .xpdf-viewer[data-tool=pan]{cursor:grab}
 .xpdf-viewer.xpdf-panning{cursor:grabbing}
 .xpdf-viewer[data-tool=ink] .xpdf-page,.xpdf-viewer[data-tool=rect] .xpdf-page,.xpdf-viewer[data-tool=ellipse] .xpdf-page,
