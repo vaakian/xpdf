@@ -1,5 +1,6 @@
 import { ContentEngine } from './content';
 import { apply, type Matrix } from '../core/matrix';
+import { matchingStandardFont } from '../core/fonts';
 import { reflowLine, type LineItem } from '../core/reflow';
 import type { RGBA, Rect, ReplaceTextResult, StandardFont, TextLine, TextRange } from '../core/types';
 
@@ -9,7 +10,11 @@ interface GlyphStyle {
   y: number;
   ux: number;
   uy: number;
+  /** Displayed size in points. */
   size: number;
+  /** Font size operand and the linear part of the text matrix: `size = fontSize * matrix scale`. */
+  fontSize: number;
+  matrix: [number, number, number, number];
   font: number;
   /** The text object the glyph belongs to. */
   obj: number;
@@ -28,18 +33,6 @@ interface Run extends LineItem {
 }
 
 const isBlank = (s: string) => /^\s*$/.test(s);
-
-/** The standard font closest to an embedded one, judging by its name. */
-export function matchingStandardFont(name: string): StandardFont {
-  const bold = /bold|black|heavy|semibold|demi|medi(?!um)|[-_]b\b|cmb/i.test(name);
-  const italic = /ital|oblique|[-_]i\b|cmti/i.test(name);
-  const pick = (n: StandardFont, b: StandardFont, i: StandardFont, bi: StandardFont) => (bold && italic ? bi : bold ? b : italic ? i : n);
-  if (/mono|courier|consol|code|typewriter|cmtt/i.test(name)) return pick('Courier', 'Courier-Bold', 'Courier-Oblique', 'Courier-BoldOblique');
-  if (!/sans/i.test(name) && /times|serif|roman|nimbusrom|garamond|georgia|cambria|palatino|minion|book|cmr|cmb|cmti/i.test(name)) {
-    return pick('Times-Roman', 'Times-Bold', 'Times-Italic', 'Times-BoldItalic');
-  }
-  return pick('Helvetica', 'Helvetica-Bold', 'Helvetica-Oblique', 'Helvetica-BoldOblique');
-}
 
 /** In-place text rewriting with inline reflow. */
 export class RewriteEngine extends ContentEngine {
@@ -108,17 +101,18 @@ export class RewriteEngine extends ContentEngine {
           width = Math.min(run.newWidth, next ? Math.max(next.start - at - run.style.size * 0.15, run.width) : run.width + room);
         }
         const { style } = run;
-        const obj = this.m.FPDFPageObj_CreateTextObj(this.doc(docId).ptr, run.font, style.size);
+        const obj = this.m.FPDFPageObj_CreateTextObj(this.doc(docId).ptr, run.font, style.fontSize);
         // a real space keeps words apart when the text is extracted, however tight the line is
         const spaced = runs[i + 1]?.start > run.start + run.width + run.style.size * 0.05 && !/\s$/.test(run.text) && this.fontCanRender(docId, index, run.font, ' ');
         this.mem.withWString(run.text + (spaced ? ' ' : ''), (s) => this.m.FPDFText_SetText(obj, s));
         // Kept words are set without their original kerning; a slight horizontal scale keeps their exact width.
-        const natural = this.advance(run.font, run.text, style.size);
+        const natural = this.runWidth(run.font, run.text, style);
         const k = natural > 0 ? width / natural : 1;
         const sx = k > 0.3 && k < 1.6 ? k : 1;
         const x = origin.x + at * origin.ux - run.perp * origin.uy;
         const y = origin.y + at * origin.uy + run.perp * origin.ux;
-        this.setMatrix(obj, [style.ux * sx, style.uy * sx, -style.uy, style.ux, x, y].map((v) => (Math.abs(v) < 1e-9 ? 0 : v)) as Matrix);
+        const [a, b, c, d] = style.matrix;
+        this.setMatrix(obj, [a * sx, b * sx, c, d, x, y].map((v) => (Math.abs(v) < 1e-9 ? 0 : v)) as Matrix);
         this.applyColors(obj, { fill: style.color });
         created.push({ obj, x, y, style, z: zOrder.get(style.obj) ?? Infinity, firstOnLine });
         firstOnLine = false;
@@ -158,7 +152,7 @@ export class RewriteEngine extends ContentEngine {
       let k = to - 1;
       let last = this.glyphStyle(tp, k);
       while (!last && k > from) last = this.glyphStyle(tp, --k);
-      const end = last ? along(last) + this.advance(last.font, this.charText(tp, k), last.size) : along(style);
+      const end = last ? along(last) + this.runWidth(last.font, this.charText(tp, k), last) : along(style);
       return { start: along(style), width: Math.max(0, end - along(style)), perp: (style.y - origin.y) * origin.ux - (style.x - origin.x) * origin.uy };
     };
 
@@ -171,7 +165,7 @@ export class RewriteEngine extends ContentEngine {
         font = this.m.FPDFTextObj_GetFont(probe);
       }
       const end = Math.min(m.start + m.length, lineEnd);
-      runs.push({ ...measure(m.start, end, style), newWidth: this.advance(font, replacement, style.size), text: replacement, style, font });
+      runs.push({ ...measure(m.start, end, style), newWidth: this.runWidth(font, replacement, style), text: replacement, style, font });
 
       const stop = matches[mi + 1]?.start ?? lineEnd;
       let k = end;
@@ -209,17 +203,25 @@ export class RewriteEngine extends ContentEngine {
     const obj = this.m.FPDFText_GetTextObject(tp, i);
     const font = obj ? this.m.FPDFTextObj_GetFont(obj) : 0;
     if (!font) return null;
-    return this.mem.scratch(32, (b) => {
+    return this.mem.scratch(56, (b) => {
       if (!this.m.FPDFText_GetCharOrigin(tp, i, b, b + 8)) return null;
       const x = this.mem.getF64(b);
       const y = this.mem.getF64(b + 8);
-      const size = this.m.FPDFText_GetFontSize(tp, i) || 12;
-      const angle = Math.max(0, this.m.FPDFText_GetCharAngle(tp, i)); // clockwise, in user space
+      const fontSize = this.m.FPDFText_GetFontSize(tp, i) || 12;
+      let matrix: GlyphStyle['matrix'] = [1, 0, 0, 1];
+      if (this.m.FPDFText_GetMatrix(tp, i, b + 32)) matrix = [32, 36, 40, 44].map((k) => this.mem.getF32(b + k)) as GlyphStyle['matrix'];
+      const sx = Math.hypot(matrix[0], matrix[1]) || 1;
+      const sy = Math.hypot(matrix[2], matrix[3]) || 1;
       const color = this.m.FPDFText_GetFillColor(tp, i, b + 16, b + 20, b + 24, b + 28)
         ? { r: this.mem.getU32(b + 16), g: this.mem.getU32(b + 20), b: this.mem.getU32(b + 24), a: this.mem.getU32(b + 28) / 255 }
         : { r: 0, g: 0, b: 0, a: 1 };
-      return { x, y, ux: Math.cos(angle), uy: -Math.sin(angle), size, font, obj, color };
+      return { x, y, ux: matrix[0] / sx, uy: matrix[1] / sx, size: fontSize * sy, fontSize, matrix, font, obj, color };
     });
+  }
+
+  /** Width of a string in user space, including the text matrix' horizontal scale. */
+  private runWidth(font: number, text: string, s: GlyphStyle): number {
+    return this.advance(font, text, s.fontSize) * Math.hypot(s.matrix[0], s.matrix[1]);
   }
 
   private firstStyle(docId: number, index: number, m: TextRange): GlyphStyle | null {

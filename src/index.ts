@@ -19,6 +19,14 @@ export {
   type ZoomMode,
   type TextPosition,
   type ViewerSelection,
+  type SpreadMode,
+  type PageTheme,
+  type PagePosition,
+  type MarkupStyle,
+  type ViewerLabels,
+  type HistoryState,
+  printDocument,
+  type PrintOptions,
 } from './viewer';
 /** Glyph-accurate hit-testing & selection helpers for building custom UIs on top of `page.getTextLayout()`. */
 export { hitOffset, charAt, isOverText, rangeRects, rangeText, wordRange, lineRange } from './core/text-geometry';

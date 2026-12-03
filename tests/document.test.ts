@@ -88,6 +88,20 @@ describe('text layout', () => {
     expect(await page.getText()).not.toContain('Total');
   });
 
+  it('keeps the size of text that is scaled by its matrix', async () => {
+    const i = await page.addText('Scaled text here', { x: 20, y: 100, fontSize: 5 });
+    const b = (await page.getObjects())[i].bounds;
+    await page.updateObject(i, { bounds: { x: 20, y: 100, width: b.width * 4, height: b.height * 4 } });
+    const before = (await page.getTextLayout()).lines[0];
+    expect(before.fontSize).toBeCloseTo(20, 1);
+    await page.replaceText('text', 'word');
+    const after = (await page.getTextLayout()).lines[0];
+    expect(after.text.trim()).toBe('Scaled word here');
+    expect(after.fontSize).toBeCloseTo(20, 1);
+    expect(after.words[1].rect.height).toBeCloseTo(before.words[1].rect.height, 0);
+    expect(after.words[2].rect.x).toBeGreaterThan(after.words[1].rect.x + after.words[1].rect.width);
+  });
+
   it('reflows rewritten lines: extraction equals a plain string replacement, nothing overlaps', async () => {
     const src = await PDF.open(fixture('tracemonkey.pdf'));
     const p = src.getPage(0);
@@ -263,6 +277,13 @@ describe('forms: creating every field type', () => {
     expect(fields.country.options?.map((o) => o.label)).toEqual(['Norway', '日本']);
     await re.fillForm({ plan: 'free', country: '日本', size: 'S', bio: 'hi', ok: false });
     expect(await re.getFormValues()).toEqual({ ...values, plan: 'free', country: '日本', size: 'S', bio: 'hi', ok: false });
+    // text fields show what was filled in, also after a second change
+    const bio = async () => re.getPage(0).render({ region: { x: 12, y: 132, width: 90, height: 20 }, scale: 2 });
+    const first = await bio();
+    expect(hasInk(first)).toBe(true);
+    await re.setFormField('bio', 'one\ntwo');
+    expect((await re.getFormValues()).bio).toBe('one\ntwo');
+    expect((await bio()).data).not.toEqual(first.data);
     await expect(re.setFormField('id', 'no')).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
     // the combo box shows its value
     const img = await doc.getPage(0).render({ region: { x: 12, y: 42, width: 60, height: 16 }, scale: 2 });

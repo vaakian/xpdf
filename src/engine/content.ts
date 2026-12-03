@@ -212,7 +212,11 @@ export class ContentEngine extends AnnotationEngine {
             : undefined;
         if (type === 'text') {
           o.text = this.mem.readWideString((buf, len) => this.m.FPDFTextObj_GetText(obj, tp, buf, len));
-          if (this.m.FPDFTextObj_GetFontSize(obj, b + 16)) o.fontSize = r3(this.mem.getF32(b + 16));
+          if (this.m.FPDFTextObj_GetFontSize(obj, b + 16)) {
+            const size = this.mem.getF32(b + 16);
+            const k = this.m.FPDFPageObj_GetMatrix(obj, b) ? Math.hypot(this.mem.getF32(b + 8), this.mem.getF32(b + 12)) : 1;
+            o.fontSize = r3(size * (k || 1));
+          }
           const font = this.m.FPDFTextObj_GetFont(obj);
           if (font) o.fontName = this.fontName(font);
           o.fillColor = color(this.m.FPDFPageObj_GetFillColor);

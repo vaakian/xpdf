@@ -212,6 +212,9 @@ export interface TextLine {
   end: number;
   rect: Rect;
   fontSize: number;
+  /** Font and colour of the line's first glyph. */
+  fontName?: string;
+  color?: string;
   words: TextWord[];
 }
 

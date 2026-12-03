@@ -49,7 +49,7 @@ export class TextEngine extends PagesEngine {
     const n = this.m.FPDFText_CountChars(tp);
     const chars: TextChar[] = [];
     let text = '';
-    this.mem.scratch(16, (box) => {
+    this.mem.scratch(24, (box) => {
       for (let i = 0; i < n; i++) {
         const cp = this.m.FPDFText_GetUnicode(tp, i);
         // PDFium reports end-of-line hyphens as U+0002
@@ -63,7 +63,7 @@ export class TextEngine extends PagesEngine {
         chars.push({
           text: ch,
           rect,
-          fontSize: r3(this.m.FPDFText_GetFontSize(tp, i)),
+          fontSize: r3(this.glyphSize(tp, i, box)),
           angle: r3((this.m.FPDFText_GetCharAngle(tp, i) * 180) / Math.PI),
           generated: this.m.FPDFText_IsGenerated(tp, i) === 1,
           ...(hyphen ? { hyphen: true } : {}),
@@ -72,7 +72,30 @@ export class TextEngine extends PagesEngine {
       }
     });
     const rotation = (this.m.FPDFPage_GetRotation(this.page(docId, index).ptr) & 3) * 90;
-    return { text, chars, lines: groupLines(chars, rotation) };
+    const lines = groupLines(chars, rotation);
+    for (const line of lines) Object.assign(line, this.lineStyle(tp, chars, line));
+    return { text, chars, lines };
+  }
+
+  /** Displayed font size: PDFium reports the `Tf` operand, which many producers leave at 1 and scale by the text matrix. */
+  private glyphSize(tp: number, i: number, buf: number): number {
+    const size = this.m.FPDFText_GetFontSize(tp, i);
+    if (!this.m.FPDFText_GetMatrix(tp, i, buf)) return size;
+    const k = Math.hypot(this.mem.getF32(buf + 8), this.mem.getF32(buf + 12));
+    return k > 0 ? size * k : size;
+  }
+
+  /** Font and colour of a line's first visible glyph. */
+  private lineStyle(tp: number, chars: TextChar[], line: TextLine): Pick<TextLine, 'fontName' | 'color'> {
+    let i = line.start;
+    while (i < line.end - 1 && (chars[i].generated || WS.test(chars[i].text))) i++;
+    const fontName = this.mem.readByteString((b, l) => this.m.FPDFText_GetFontInfo(tp, i, b, l, 0));
+    const color = this.mem.scratch(16, (b) =>
+      this.m.FPDFText_GetFillColor(tp, i, b, b + 4, b + 8, b + 12)
+        ? '#' + [0, 4, 8].map((k) => (this.mem.getU32(b + k) & 255).toString(16).padStart(2, '0')).join('')
+        : undefined,
+    );
+    return { ...(fontName ? { fontName } : {}), ...(color ? { color } : {}) };
   }
 
   /** Character index nearest to a page-space point, or -1. */

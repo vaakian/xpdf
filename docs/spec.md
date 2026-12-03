@@ -389,38 +389,76 @@ new PDFViewer(container: HTMLElement, options?: ViewerOptions)
 | Option | Default | |
 |---|---|---|
 | `zoom` | `'fit-width'` | number, `'fit-width'`, `'fit-page'` |
+| `spread` | `'none'` | `'two'` (1-2, 3-4…) or `'cover'` (1, 2-3, 4-5…) |
 | `gap` | `16` | px between pages |
 | `textSelection` | `true` | glyph-accurate text selection drawn on canvas (see 7.1) |
 | `selectionColor` | `rgba(0,110,255,.32)` | multiplied onto the page so text stays crisp |
+| `formFilling` | `true` | fill in form fields on the page |
+| `pageTheme` | `'light'` | `'dark'` (inverted) or `'sepia'`; screen only, never saved |
+| `stickyTools` | `false` | keep shape, text, note and stamp tools active after one use |
 | `maxPixelRatio` | `2` | cap on `devicePixelRatio` |
 | `overscan` | `1` | viewport heights pre-rendered |
 | `author` | | author of created annotations |
-| `requestText(kind)` | `prompt()` | asks for note / text box content |
+| `labels` | English | texts of the comment card and text boxes: `comment reply done delete close text page` |
+| `requestText(kind)` | built-in editors | ask for note / text box content yourself |
 | `openUrl(url)` | `window.open` | external link handler |
+
+**State & navigation**
 
 | Member | |
 |---|---|
-| `open(source \| PDFDocument, { password? })` | load a document (documents the viewer opened are closed by it) |
-| `document`, `pageCount`, `currentPage`, `zoom`, `tool`, `selectedAnnotation` | state |
-| `setZoom(z)`, `zoomIn()`, `zoomOut()` | Ctrl/⌘ + wheel and Ctrl/⌘ +/− also work |
-| `goToPage(index, point?)`, `nextPage()`, `prevPage()` | |
-| `find(query, opts)`, `findNext()`, `findPrevious()`, `clearFind()` | |
-| `setTool(tool, style?)`, `toolStyle` | tools: `select pan highlight underline strikeout squiggly ink rect ellipse note text redact redact-area` |
+| `open(source \| PDFDocument, options?)` | load a document; takes all `OpenOptions` (password, progress, abort signal…). Documents the viewer opened are closed by it |
+| `document`, `pageCount`, `currentPage`, `zoom`, `tool`, `spread`, `history`, `selectedAnnotation`, `searchMatches` | state |
+| `setZoom(z, anchor?)`, `zoomIn()`, `zoomOut()` | `anchor` is `{ clientX, clientY }` and stays in place (default: the centre) |
+| `setSpread(mode)`, `setPageTheme(theme)` | |
+| `goToPage(index, point?, behavior?)`, `nextPage()`, `prevPage()` | |
+| `reveal(pageIndex, rect, behavior?)` | scroll only if the area is not visible |
+| `toClientRect(pageIndex, rect)`, `clientToPage(x, y)` | place your own UI next to content; locate drops and clicks |
+| `find(query, opts)`, `findNext()`, `findPrevious()`, `goToMatch(i)`, `clearFind()` | matches are found again after edits |
+
+**Editing.** Everything done through these members, and everything the reader does on the page, can be undone.
+
+| Member | |
+|---|---|
+| `setTool(tool, style?)`, `setToolStyle(style)`, `toolStyle` | see 7.2 |
+| `createAnnotation(pageIndex, input)`, `updateAnnotation(a, patch, { merge? })`, `removeAnnotation(a)` | like the `PDFPage` methods; `merge` joins a series of changes into one undo step |
+| `duplicateAnnotation(a)`, `replyTo(a, text)` | |
+| `selectAnnotation(a)`, `deleteSelectedAnnotation()` | |
+| `openAnnotation(a)` | scroll to it and open its editor: the text of a text box, otherwise the comment card |
+| `markSelection(style, { color, opacity, contents }?)` | `highlight underline strikeout squiggly redact` for the selected text |
+| `setFormField(name, value)` | |
+| `edit(label, (doc) => …)` | run any document API calls as one undoable step (see 7.3) |
+| `undo()`, `redo()` | resolve to `false` when there is nothing to do |
+| `flush()` | finish open text editors and wait for pending changes. Call it before `document.save()` |
+| `refresh(pageIndex?)`, `reload()` | show changes you made with the document API outside `edit()`: page content / page structure |
+| `print({ pages, dpi, onProgress }?)` | the browser's print dialog; also exported as `printDocument(doc, options)` |
+
+**Text selection**
+
+| Member | |
+|---|---|
 | `getSelection()` | `ViewerSelection \| null` — `{ text, ranges: { pageIndex, start, end, text, rects }[] }` |
 | `getSelectedText()`, `copySelection()` | selected text / write it to the clipboard |
 | `selectText(pageIndex, start, end)`, `selectAll(pageIndex?)`, `clearSelection()` | programmatic selection |
-| `selectAnnotation(a)`, `deleteSelectedAnnotation()` | Delete/Backspace removes the selection |
-| `refresh(pageIndex?)` | re-render after editing through the document API |
-| `reload()` | rebuild after page add/remove/move/rotate |
-| `on(event, handler)` / `off` | returns an unsubscribe function |
-| `destroy()` | |
 
-Events: `load`, `pagechange`, `zoomchange`, `toolchange`, `selectionchange` (`{ text, pageIndex, selection }`),
-`annotationcreate`, `annotationselect`, `annotationremove`, `searchchange`,
-`pagerender`, `error`.
+**Lifecycle:** `on(event, handler)` (returns an unsubscribe function), `off`, `destroy()`.
 
-Styling: the viewer injects one `<style>` (`VIEWER_CSS`); override `--xpdf-bg`,
-`--xpdf-gap` or any `.xpdf-*` class.
+| Event | Payload | |
+|---|---|---|
+| `load` | `{ document }` | opened, or the page list changed |
+| `pagechange` `zoomchange` `toolchange` | `{ pageIndex }` `{ zoom }` `{ tool }` | |
+| `scroll` | `{ scrollTop, scrollLeft }` | at most once per frame; reposition your overlays |
+| `selectionchange` | `{ text, pageIndex, selection }` | after the gesture ended |
+| `annotationcreate` `annotationupdate` `annotationremove` | `{ annotation }` | also fired by undo and redo, so they can drive a sync |
+| `annotationselect` | `{ annotation }` | `null` when deselected |
+| `formchange` | `{ name, value }` | |
+| `documentchange` | `{ pages }` | any change made through the viewer; `pages` is `null` when the page list changed |
+| `historychange` | `{ canUndo, canRedo, undoLabel, redoLabel }` | |
+| `searchchange` | `{ query, total, current, match }` | |
+| `pagerender` `error` | `{ pageIndex }` `{ error }` | |
+
+**Styling.** The viewer injects one `<style>` (`VIEWER_CSS`). Override the variables `--xpdf-bg`, `--xpdf-accent`,
+`--xpdf-page-shadow`, `--xpdf-card-bg`, `--xpdf-card-text`, `--xpdf-font`, or any `.xpdf-*` class.
 
 ### 7.1 Text selection model
 
@@ -451,6 +489,43 @@ tool colour and turn each page's range into an annotation (or a redaction) on re
 
 The helpers `hitOffset`, `charAt`, `isOverText`, `rangeRects`, `rangeText`, `wordRange` and `lineRange` are exported,
 so a custom UI can reuse the same geometry on top of `getTextLayout()`.
+
+### 7.2 Tools
+
+| Tool | What it does | Uses |
+|---|---|---|
+| `select` | select text, pick / move / resize annotations, fill in forms, follow links | |
+| `pan` | drag to scroll (the middle mouse button does this with any tool) | |
+| `edit` | click a line of text to rewrite it in place; click an image to move, resize or delete it | |
+| `highlight` `underline` `strikeout` `squiggly` | drag across text | `color`, `opacity` |
+| `ink` | draw. Strokes that follow closely become one annotation, so handwriting stays together | `color`, `width`, `opacity` |
+| `eraser` | drag over drawings, shapes and markup to remove them | |
+| `rect` `ellipse` `line` `arrow` | drag; Shift gives squares, circles and 45° steps | `color`, `fillColor`, `width`, `opacity` |
+| `text` | click and type. Double-click a text box to change it | `color`, `fontSize`, `opacity` |
+| `note` | click and type a comment | `color` |
+| `stamp` | click to place an image, PDF artwork or standard stamp | `stamp: { image, width, height }` |
+| `redact` `redact-area` | remove text / an area **for good** (until undone) | |
+
+| Keys (viewer focused) | |
+|---|---|
+| Ctrl/⌘+Z · Shift+Ctrl/⌘+Z or Ctrl+Y | undo · redo |
+| arrows · Shift+arrows | move the selected annotation by 1 pt · 10 pt |
+| Delete · Enter | remove · open the selected annotation |
+| Ctrl/⌘+D · Ctrl/⌘+C · Ctrl/⌘+V | duplicate · copy · paste an annotation |
+| Ctrl/⌘ +/−/0 | zoom in · out · 100% |
+| Esc | cancel a drag, then deselect, then return to `select` |
+
+Ctrl/⌘ + wheel or a trackpad pinch zoom at the pointer. On touch screens one finger scrolls,
+two fingers zoom, a tap picks an annotation and a long press selects a word.
+
+### 7.3 History
+
+Annotation and form changes are undone by applying the reverse change, which is cheap. `edit()` works differently and
+keeps a `doc.snapshot()`: it can undo everything, but holds a copy of the file in memory. The history keeps
+at most 200 steps and 256 MB of snapshots; the oldest steps go first. Opening another document clears it.
+
+Inside `edit(label, fn)` use the `PDFDocument` that `fn` receives. Viewer methods that edit wait for the running step
+and would never finish.
 
 ## 8. Threading
 

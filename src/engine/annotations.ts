@@ -723,7 +723,7 @@ export class AnnotationEngine extends TextEngine {
             field = {
               name,
               type,
-              value: this.mem.readWideString((b, l) => this.m.FPDFAnnot_GetFormFieldValue(fh, a, b, l)),
+              value: this.mem.readWideString((b, l) => this.m.FPDFAnnot_GetFormFieldValue(fh, a, b, l)).replace(/\r\n?/g, '\n'),
               readOnly: (ff & 1) !== 0,
               required: (ff & 2) !== 0,
               widgets: [],
@@ -751,6 +751,8 @@ export class AnnotationEngine extends TextEngine {
                 });
               }
             }
+            // "Off" is how the file says that no button is chosen
+            if (type === 'radio' && field.value === 'Off') field.value = '';
             fields.set(name, field);
           }
           if (type === 'checkbox' || type === 'radio') {
@@ -818,12 +820,13 @@ export class AnnotationEngine extends TextEngine {
         break;
       }
       case 'text': {
-        for (const w of field.widgets) {
-          this.withAnnot(docId, w.pageIndex, w.annotationId, (a) => {
-            this.mem.withWString(String(value), (s) => this.m.EPDFAnnot_SetFormFieldValue(fh, a, s));
-            this.m.EPDFAnnot_GenerateFormFieldAP(a);
-          });
-        }
+        // type it in: this also updates how the field is drawn, in every place it appears
+        this.withAnnot(docId, w0.pageIndex, w0.annotationId, (a, pagePtr) => {
+          this.m.FORM_SetFocusedAnnot(fh, a);
+          this.m.FORM_SelectAllText(fh, pagePtr);
+          this.mem.withWString(String(value), (s) => this.m.FORM_ReplaceSelection(fh, pagePtr, s));
+          this.m.FORM_ForceToKillFocus(fh);
+        });
         break;
       }
       default:
