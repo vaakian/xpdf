@@ -14,6 +14,7 @@ ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
 | `region` | `{ x, y, width, height }` | render a tile (points, output orientation) — great for deep zoom |
 | `background` | `'transparent'`, `'#f5f5f5'` | |
 | `annotations` / `forms` | `false` | hide annotation / form appearance |
+| `hideAnnotations` | `[a.id]` | leave out some annotations |
 | `grayscale`, `printing`, `noSmoothing` | `true` | |
 
 ## Outputs
@@ -21,7 +22,15 @@ ctx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0);
 ```ts
 await page.toPNG({ dpi: 144 });               // Uint8Array (PNG)
 await page.toBlob({ width: 300 });            // Blob image/png → URL.createObjectURL
+await page.toBlob({ dpi: 200, type: 'image/jpeg', quality: 0.9 });   // JPEG / WebP in browsers
 await page.renderToCanvas(canvas, { scale }); // sizes and fills the canvas
+```
+
+## Print
+
+```ts
+import { printDocument } from 'xpdfjs';
+await printDocument(doc, { pages: [0, 1], dpi: 300 });   // opens the browser's print dialog
 ```
 
 ## Crisp canvases

@@ -504,7 +504,7 @@ export class AnnotationEngine extends TextEngine {
           break;
         }
       }
-      if (!skipAppearance) this.m.EPDFAnnot_GenerateAppearance(a);
+      if (!skipAppearance && !(input.type === 'freetext' && this.drawTextBox(a, this.readAnnot(docId, index, a)))) this.m.EPDFAnnot_GenerateAppearance(a);
       ok = true;
       return this.readAnnot(docId, index, a);
     } finally {
@@ -514,7 +514,12 @@ export class AnnotationEngine extends TextEngine {
     }
   }
 
-  private setAppearanceFromPdf(annot: number, bytes: Uint8Array): void {
+  /** Hook: draw a text box whose text PDFium cannot draw itself. */
+  protected drawTextBox(_annot: number, _a: Annotation): boolean {
+    return false;
+  }
+
+  protected setAppearanceFromPdf(annot: number, bytes: Uint8Array): void {
     const tmp = this.openDocument(bytes);
     try {
       if (!this.m.EPDFAnnot_SetAppearanceFromPage(annot, this.doc(tmp).ptr, 0)) throw new PDFError('OPERATION_FAILED', 'Failed to set stamp artwork');
@@ -581,7 +586,10 @@ export class AnnotationEngine extends TextEngine {
       this.setStr(a, 'M', pdfDate());
       if (current.type === 'stamp') {
         if (patch.rect) this.m.EPDFAnnot_UpdateAppearanceToRect(a, 2 /* stretch */);
-      } else if (current.type !== 'link' && !current.inReplyTo) this.m.EPDFAnnot_GenerateAppearance(a);
+      } else if (current.type !== 'link' && !current.inReplyTo) {
+        if (current.type === 'freetext') this.m.FPDFAnnot_SetAP(a, 0, 0);
+        if (!this.drawTextBox(a, this.readAnnot(docId, index, a))) this.m.EPDFAnnot_GenerateAppearance(a);
+      }
       return this.readAnnot(docId, index, a);
     });
     this.invalidatePage(docId, index);

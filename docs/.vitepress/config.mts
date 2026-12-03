@@ -20,6 +20,7 @@ export default defineConfig({
           { text: 'Text, selection & search', link: '/guide/text-and-search' },
           { text: 'Annotations', link: '/guide/annotations' },
           { text: 'Editing content', link: '/guide/editing' },
+          { text: 'Fonts & languages', link: '/guide/fonts' },
           { text: 'Forms', link: '/guide/forms' },
           { text: 'Pages & documents', link: '/guide/pages' },
           { text: 'Viewer', link: '/guide/viewer' },

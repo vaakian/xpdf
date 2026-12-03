@@ -15,7 +15,8 @@ for (const line of layout.lines) {
   console.log(line.text, line.rect, line.fontSize);
   for (const word of line.words) console.log(word.text, word.rect);
 }
-layout.chars[42]; // { text, rect, fontSize, angle, generated }
+layout.chars[42];       // { text, rect, fontSize, angle, generated }
+layout.lines[0].color;  // also fontName
 ```
 
 Rects are in page space: multiply by your zoom to draw them.
@@ -70,5 +71,16 @@ const links = await page.getLinks();
 // [{ rect, source: 'annotation' | 'text', target: { type: 'url', url } | { type: 'page', pageIndex, x?, y? } }]
 
 const toc = await doc.getOutline();     // [{ title, target, children }]
+await doc.getNamedDestinations();       // { 'chapter-2': { type: 'page', pageIndex, y } }
 await doc.setOutline([{ title: 'Chapter 1', target: 0, children: [{ title: 'Website', target: 'https://…' }] }]);
 ```
+
+## Tagged PDFs
+
+```ts
+const tree = await page.getStructure();
+// [{ type: 'H1', text: 'Introduction', children: [] }, { type: 'Figure', alt: 'Sales by region', children: [] }, …]
+```
+
+Tagged documents say what their text *is*: headings, paragraphs, tables, figures with a description. That is the best
+source for accessible output or for feeding documents to a language model. Untagged documents return an empty list.

@@ -62,6 +62,17 @@ try {
 }
 ```
 
+## Large downloads
+
+```ts
+const abort = new AbortController();
+const doc = await PDF.open(url, {
+  onProgress: ({ loaded, total }) => bar.update(loaded, total),
+  signal: abort.signal,
+  fetch: { headers: { Authorization: `Bearer ${token}` } },
+});
+```
+
 ## Cleaning up
 
 Documents hold WebAssembly memory until closed. With TypeScript 5.2+ you can use
@@ -70,5 +81,7 @@ explicit resource management:
 ```ts
 await using doc = await PDF.open(url);
 ```
+
+Showing Chinese, Japanese or Korean documents? Read [Fonts & languages](./fonts.md) first.
 
 Next: [Rendering](./rendering.md) · [Text & search](./text-and-search.md) · [Viewer](./viewer.md)

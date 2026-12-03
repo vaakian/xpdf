@@ -101,6 +101,7 @@ try { await PDF.open(bytes) } catch (e) {
 |---|---|
 | `PDF.init(options?: { wasmUrl?, wasmBinary? }): Promise<void>` | Configure where `pdfium.wasm` comes from (optional). Browser default: jsDelivr CDN pinned to the bundled version. Node default: read from `node_modules`. |
 | `PDF.useWorker(worker: Worker, options?): Promise<void>` | Route all subsequent calls through a worker running `xpdfjs/worker`. |
+| `PDF.addFallbackFont(source: PDFSource, { scripts?, names?, weight?, italic?, serif?, index? }?): Promise<void>` | A font for text whose font is not embedded, and for writing text the standard fonts lack. Applies to documents opened afterwards. See [Fonts & languages](./guide/fonts.md). |
 | `PDF.open(source: PDFSource, { password?, onProgress?, signal?, fetch? }): Promise<PDFDocument>` | Open a document. `onProgress({ loaded, total? })`, `signal` and `fetch` (headers, credentials…) apply to downloads. |
 | `PDF.create(): Promise<PDFDocument>` | New empty document. |
 | `PDF.fromImages(images: Iterable<PDFSource>, { size?: 'fit' \| PaperName, margin?, dpi? }): Promise<PDFDocument>` | One image per page. PNG and JPEG everywhere; in browsers also WebP, AVIF, GIF… |
@@ -166,7 +167,7 @@ Strings are URLs in browsers, and URLs or file paths in Node.js.
 
 | Method | Returns |
 |---|---|
-| `loadFont(ttf: Uint8Array \| ArrayBuffer)` | `Promise<number>` font id for `addText({ font })` (embedded as CID font; any script) |
+| `loadFont(ttf: Uint8Array \| ArrayBuffer)` | `Promise<number>` font id for `addText({ font })`. Any script; only the glyphs used are embedded (TrueType outlines) |
 | `measureText(text, { font?, fontSize?, maxWidth?, lineHeight? })` | `Promise<TextMetrics>` — `{ width, height, lines }`, wrapped when `maxWidth` is given |
 | `addWatermark(text, { fontSize?, color?, opacity?, rotation?, font?, pages? })` | `Promise<void>` |
 | `addHeaderFooter({ header?, footer?, fontSize?, font?, color?, margin?, startAt?, pages? })` | `Promise<void>` — `header` / `footer` = `{ left?, center?, right? }`; `{page}`, `{pages}`, `{title}`, `{date}` are substituted |
@@ -358,7 +359,8 @@ Redaction removes content from the file — the text is no longer extractable af
 **Text replacement semantics.** Each match is removed glyph by glyph and the replacement is drawn at the original
 baseline with the original size, angle and fill colour. The embedded font is reused if it can render every replacement
 character (xpdfjs checks each glyph by rendering it). Otherwise `fallbackFont` is used; by default that is the standard
-font closest to the original (serif, sans or mono, bold, italic). Pass a `loadFont()` id for other scripts.
+font closest to the original (serif, sans or mono, bold, italic), or a fallback font for other scripts. Pass a `loadFont()`
+id to choose one.
 
 The rest of the **line** is re-spaced: small differences go into the word spaces, so justified text stays justified.
 Longer text first uses free space after the line, then tighter spaces, then slightly condensed glyphs. Text never moves
@@ -547,7 +549,7 @@ and would never finish.
 
 * XFA forms are reported (`formType`) but not rendered as XFA.
 * Digital signatures are preserved with `save({ incremental: true })`, but there is no signing or validation API.
-* `replaceText` does not reflow paragraphs. Matches split across text objects may
-  render with slight positional differences.
-* Standard fonts cover Latin-1 only; use `loadFont()` for other scripts.
-* Free-text annotations use Helvetica appearance streams.
+* `replaceText` re-spaces the line it changes but does not re-wrap paragraphs.
+* Standard fonts cover Latin-1 only; other scripts need `PDF.addFallbackFont()` or `doc.loadFont()`.
+* Free-text annotations are drawn in Helvetica, or in a fallback font when the text needs one.
+* Fonts with PostScript outlines (`.otf`) are embedded completely when used for writing.

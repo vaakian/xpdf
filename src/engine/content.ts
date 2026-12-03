@@ -3,8 +3,11 @@ import type { DocCtx } from './engine';
 import { PDFError } from '../core/errors';
 import { parseColor } from '../core/color';
 import { apply, transformRect, type Matrix } from '../core/matrix';
+import { textArtwork } from '../core/text-art';
+import { TrueTypeFont } from '../core/truetype';
 import type {
   AddTextOptions,
+  Annotation,
   ColorInput,
   DrawOptions,
   MeasureTextOptions,
@@ -35,15 +38,45 @@ function mul(m1: Matrix, m2: Matrix): Matrix {
 }
 
 interface FontEntry {
-  /** 0 = must be (re)loaded into the current native document. */
-  handle: number;
-  buf: number;
-  size: number;
-  cid: boolean;
+  font: TrueTypeFont | null;
+  data: Uint8Array;
+  /** What has been embedded so far. `chars` is null when the whole font was. */
+  parts: { handle: number; buf: number; chars: Set<string> | null }[];
 }
+
+/** Everything but the characters the 14 standard fonts can draw. */
+const NON_LATIN = /[^\x00-\xff€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]/;
 
 /** Split into pieces a line may break between: words (with their trailing space) and single CJK characters. */
 const BREAKS = /[\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\u3000-\u30ff][\u3001\u3002\uff0c\uff01\uff1f\uff1b\uff1a\u300d\uff09]*|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef]+\s*|\s+/gu;
+
+function wrap(text: string, max: number, width: (s: string) => number): { lines: string[]; widths: number[] } {
+  const lines: string[] = [];
+  for (const para of text.split(/\r\n?|\n/)) {
+    if (max === Infinity) {
+      lines.push(para);
+      continue;
+    }
+    let line = '';
+    for (let piece of para.match(BREAKS) ?? []) {
+      if (line && width(line + piece.trimEnd()) > max) {
+        lines.push(line.trimEnd());
+        line = '';
+      }
+      // a single piece wider than the box: break inside the word
+      while (!line && [...piece].length > 1 && width(piece.trimEnd()) > max) {
+        const cps = [...piece];
+        let n = cps.length - 1;
+        while (n > 1 && width(cps.slice(0, n).join('')) > max) n--;
+        lines.push(cps.slice(0, n).join(''));
+        piece = cps.slice(n).join('');
+      }
+      line += piece;
+    }
+    lines.push(line.trimEnd());
+  }
+  return { lines, widths: lines.map(width) };
+}
 
 /** Page content: objects, fonts, text, images and vector paths. */
 export class ContentEngine extends AnnotationEngine {
@@ -52,7 +85,6 @@ export class ContentEngine extends AnnotationEngine {
 
   protected override beforeClose(d: DocCtx): void {
     this.releaseFonts(d);
-    this.fonts.get(d.id)?.forEach((f) => this.mem.free(f.buf));
     this.fonts.delete(d.id);
     super.beforeClose(d);
   }
@@ -65,8 +97,11 @@ export class ContentEngine extends AnnotationEngine {
   private releaseFonts(d: DocCtx): void {
     for (const key of [...this.glyphCache.keys()]) if (key.startsWith(`${d.id}:`)) this.glyphCache.delete(key);
     this.fonts.get(d.id)?.forEach((f) => {
-      if (f.handle) this.m.FPDFFont_Close(f.handle);
-      f.handle = 0;
+      for (const p of f.parts) {
+        this.m.FPDFFont_Close(p.handle);
+        this.mem.free(p.buf);
+      }
+      f.parts = [];
     });
   }
 
@@ -96,32 +131,99 @@ export class ContentEngine extends AnnotationEngine {
 
   // ---------------------------------------------------------------- fonts
 
-  /** Load a TrueType/OpenType font for use with `addText`. Returns a font id. */
-  loadFont(docId: number, data: Uint8Array, options: { cid?: boolean } = {}): number {
+  /** Load a TrueType/OpenType font for use with `addText`. Returns a font id. Only the glyphs that get used are embedded. */
+  loadFont(docId: number, data: Uint8Array, options: { index?: number } = {}): number {
     const d = this.doc(docId);
-    const buf = this.mem.copyIn(data);
-    const cid = options.cid ?? true;
-    const handle = this.m.FPDFText_LoadFont(d.ptr, buf, data.byteLength, 2 /* TrueType */, cid);
+    let font: TrueTypeFont | null = null;
+    try {
+      font = new TrueTypeFont(data, options.index);
+    } catch {
+      /* PDFium may still accept it */
+    }
+    const entry: FontEntry = { font: font?.canSubset ? font : null, data, parts: [] };
+    if (!entry.font) this.embed(d, entry, null);
+    return this.registerFont(docId, entry);
+  }
+
+  private registerFont(docId: number, entry: FontEntry): number {
+    const id = this.nextFont++;
+    let map = this.fonts.get(docId);
+    if (!map) this.fonts.set(docId, (map = new Map()));
+    map.set(id, entry);
+    return id;
+  }
+
+  private embed(d: DocCtx, entry: FontEntry, chars: Set<string> | null): number {
+    // six letters, different for every subset
+    const tag = Array.from({ length: 6 }, (_, i) => String.fromCharCode(65 + (Math.floor(this.nextSubset / 26 ** i) % 26))).join('');
+    const bytes = chars && entry.font ? (this.nextSubset++, entry.font.subset(chars, tag).data) : entry.data;
+    const buf = this.mem.copyIn(bytes);
+    const handle = this.m.FPDFText_LoadFont(d.ptr, buf, bytes.byteLength, 2 /* TrueType */, true);
     if (!handle) {
       this.mem.free(buf);
       throw new PDFError('INVALID_ARGUMENT', 'Failed to load font (TrueType/OpenType expected)');
     }
-    const id = this.nextFont++;
-    let map = this.fonts.get(docId);
-    if (!map) this.fonts.set(docId, (map = new Map()));
-    map.set(id, { handle, buf, size: data.byteLength, cid });
-    return id;
+    entry.parts.push({ handle, buf, chars });
+    return handle;
+  }
+  private nextSubset = Math.floor(Math.random() * 26 ** 6);
+
+  private fontHandle(docId: number, id: number, text: string): number {
+    const entry = this.fonts.get(docId)?.get(id);
+    if (!entry) throw new PDFError('INVALID_ARGUMENT', `Unknown font id ${id}`);
+    const chars = new Set(text);
+    const known = entry.parts.find((p) => !p.chars || [...chars].every((c) => p.chars!.has(c)));
+    if (known) return known.handle;
+    // short texts often come in series: a small earlier subset is worth repeating to keep their number down
+    const last = entry.parts[entry.parts.length - 1]?.chars;
+    if (last && last.size <= Math.max(64, chars.size)) last.forEach((c) => chars.add(c));
+    return this.embed(this.doc(docId), entry, entry.font ? chars : null);
   }
 
-  protected newTextObj(docId: number, font: StandardFont | number | undefined, size: number): number {
+  /** The font to write `text` with: text the standard fonts lack goes to a fallback font, if there is one. */
+  protected fontFor(docId: number, font: StandardFont | number | undefined, text: string): StandardFont | number {
+    const name = font ?? 'Helvetica';
+    if (typeof name === 'number' || !NON_LATIN.test(text)) return name;
+    const f = this.systemFonts.forText(text, /Bold/.test(name) ? 700 : 400, /Italic|Oblique/.test(name));
+    if (!f) return name;
+    const map = this.fonts.get(docId);
+    for (const [id, e] of map ?? []) if (e.data === f.data) return id;
+    return this.registerFont(docId, { font: f.font.canSubset ? f.font : null, data: f.data, parts: [] });
+  }
+
+  protected override drawTextBox(annot: number, a: Annotation): boolean {
+    const text = a.contents ?? '';
+    const f = a.type === 'freetext' && NON_LATIN.test(text) ? this.systemFonts.forText(text) : null;
+    if (!f?.font.canSubset) return false;
+    const { width, height } = a.rect;
+    const border = a.borderWidth ?? 0;
+    const size = a.fontSize ?? 12;
+    const pad = border + 2;
+    const color = parseColor(a.fontColor ?? '#000000');
+    const inner = Math.max(1, width - pad * 2);
+    const { lines } = wrap(text, inner, (s) => f.font.width(s, size));
+    const art = textArtwork({
+      width,
+      height,
+      font: f.font,
+      fontSize: size,
+      color,
+      opacity: a.opacity,
+      background: a.color ? parseColor(a.color) : undefined,
+      border: border ? { color, width: border } : undefined,
+      lines: lines.map((line, i) => {
+        const slack = inner - f.font.width(line, size);
+        return { text: line, x: pad + (a.textAlign === 'center' ? slack / 2 : a.textAlign === 'right' ? slack : 0), y: pad + size * (0.88 + 1.2 * i) };
+      }),
+    });
+    this.setAppearanceFromPdf(annot, art);
+    return true;
+  }
+
+  protected newTextObj(docId: number, font: StandardFont | number | undefined, size: number, text: string): number {
     const d = this.doc(docId);
-    let obj: number;
-    if (typeof font === 'number') {
-      const f = this.fonts.get(docId)?.get(font);
-      if (!f) throw new PDFError('INVALID_ARGUMENT', `Unknown font id ${font}`);
-      if (!f.handle) f.handle = this.m.FPDFText_LoadFont(d.ptr, f.buf, f.size, 2, f.cid);
-      obj = this.m.FPDFPageObj_CreateTextObj(d.ptr, f.handle, size);
-    } else obj = this.m.FPDFPageObj_NewTextObj(d.ptr, font ?? 'Helvetica', size);
+    const f = this.fontFor(docId, font, text);
+    const obj = typeof f === 'number' ? this.m.FPDFPageObj_CreateTextObj(d.ptr, this.fontHandle(docId, f, text), size) : this.m.FPDFPageObj_NewTextObj(d.ptr, f, size);
     if (!obj) throw new PDFError('OPERATION_FAILED', 'Failed to create text object');
     return obj;
   }
@@ -142,40 +244,18 @@ export class ContentEngine extends AnnotationEngine {
 
   private layoutText(docId: number, text: string, opts: MeasureTextOptions): { metrics: TextMetrics; widths: number[] } {
     const size = opts.fontSize ?? 12;
-    const max = opts.maxWidth ?? Infinity;
-    const probe = this.newTextObj(docId, opts.font, size);
+    const id = this.fontFor(docId, opts.font, text);
+    const own = typeof id === 'number' ? this.fonts.get(docId)?.get(id)?.font : null;
+    // reading the metrics ourselves avoids embedding a font just to measure
+    const probe = own ? 0 : this.newTextObj(docId, id, size, text);
     try {
-      const font = this.m.FPDFTextObj_GetFont(probe);
-      const width = (s: string) => this.advance(font, s, size);
-      const lines: string[] = [];
-      for (const para of text.split(/\r?\n/)) {
-        if (max === Infinity) {
-          lines.push(para);
-          continue;
-        }
-        let line = '';
-        for (let piece of para.match(BREAKS) ?? []) {
-          if (line && width(line + piece.trimEnd()) > max) {
-            lines.push(line.trimEnd());
-            line = '';
-          }
-          // a single piece wider than the box: break inside the word
-          while (!line && [...piece].length > 1 && width(piece.trimEnd()) > max) {
-            const cps = [...piece];
-            let n = cps.length - 1;
-            while (n > 1 && width(cps.slice(0, n).join('')) > max) n--;
-            lines.push(cps.slice(0, n).join(''));
-            piece = cps.slice(n).join('');
-          }
-          line += piece;
-        }
-        lines.push(line.trimEnd());
-      }
-      const widths = lines.map(width);
+      const font = own ? 0 : this.m.FPDFTextObj_GetFont(probe);
+      const width = (s: string) => (own ? own.width(s, size) : this.advance(font, s, size));
+      const { lines, widths } = wrap(text, opts.maxWidth ?? Infinity, width);
       const metrics = { width: r3(Math.max(0, ...widths)), height: r3(lines.length * size * (opts.lineHeight ?? 1.2)), lines };
       return { metrics, widths };
     } finally {
-      this.m.FPDFPageObj_Destroy(probe);
+      if (probe) this.m.FPDFPageObj_Destroy(probe);
     }
   }
 
@@ -345,6 +425,9 @@ export class ContentEngine extends AnnotationEngine {
     const size = opts.fontSize ?? 12;
     const { metrics, widths } = this.layoutText(docId, text, opts);
     const { lines } = metrics;
+    const font = this.fontFor(docId, opts.font, text);
+    // embed one subset for the whole text
+    if (typeof font === 'number') this.fontHandle(docId, font, lines.join(''));
     const lh = size * (opts.lineHeight ?? 1.2);
     const t = ((opts.rotation ?? 0) * Math.PI) / 180;
     let first = -1;
@@ -352,7 +435,7 @@ export class ContentEngine extends AnnotationEngine {
       if (!line && lines.length > 1) return; // blank line
       const slack = (opts.maxWidth ?? 0) - widths[i];
       const shift = opts.align === 'center' ? slack / 2 : opts.align === 'right' ? slack : 0;
-      const obj = this.newTextObj(docId, opts.font, size);
+      const obj = this.newTextObj(docId, font, size, line);
       if (!this.mem.withWString(line, (s) => this.m.FPDFText_SetText(obj, s))) {
         this.m.FPDFPageObj_Destroy(obj);
         throw new PDFError('OPERATION_FAILED', 'Failed to set text');
@@ -462,7 +545,7 @@ export class ContentEngine extends AnnotationEngine {
   ): void {
     const p = this.page(docId, index);
     const size = opts.fontSize ?? 48;
-    const obj = this.newTextObj(docId, opts.font ?? 'Helvetica-Bold', size);
+    const obj = this.newTextObj(docId, opts.font ?? 'Helvetica-Bold', size, text);
     this.mem.withWString(text, (s) => this.m.FPDFText_SetText(obj, s));
     // measure unrotated width
     this.setMatrix(obj, [1, 0, 0, 1, 0, 0]);
@@ -504,6 +587,20 @@ export class ContentEngine extends AnnotationEngine {
       this.mem.withWString(str, (s) => this.m.FPDFText_SetText(obj, s));
       return obj;
     };
+    /** What a character looks like; empty when nothing is drawn. */
+    const draw = (ch: string): string => {
+      const obj = make(ch);
+      const bmp = this.m.FPDFTextObj_GetRenderedBitmap(d.ptr, p.ptr, obj, 1);
+      this.m.FPDFPageObj_Destroy(obj);
+      if (!bmp) return '';
+      const img = this.bitmapToRGBA(bmp);
+      this.m.FPDFBitmap_Destroy(bmp);
+      const alpha = img.data.filter((_, i) => i % 4 === 3);
+      return alpha.some((v) => v > 0) ? `${img.width}:${alpha.join()}` : '';
+    };
+    // many fonts draw a box for characters they lack
+    let box: string | undefined;
+    const missing = () => (box ??= draw('\ue7f3'));
     for (const ch of new Set(text)) {
       let ok = cache.get(ch);
       if (ok === undefined) {
@@ -515,20 +612,8 @@ export class ContentEngine extends AnnotationEngine {
           this.m.FPDFPageObj_Destroy(a);
           this.m.FPDFPageObj_Destroy(b);
         } else {
-          const obj = make(ch);
-          const bmp = this.m.FPDFTextObj_GetRenderedBitmap(d.ptr, p.ptr, obj, 1);
-          ok = false;
-          if (bmp) {
-            const img = this.bitmapToRGBA(bmp);
-            for (let i = 3; i < img.data.length; i += 4) {
-              if (img.data[i] > 0) {
-                ok = true;
-                break;
-              }
-            }
-            this.m.FPDFBitmap_Destroy(bmp);
-          }
-          this.m.FPDFPageObj_Destroy(obj);
+          const look = draw(ch);
+          ok = !!look && look !== missing();
         }
         cache.set(ch, ok);
       }

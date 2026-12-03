@@ -4,7 +4,7 @@ import { PDFDocument, PageSizes } from './document';
 import { embeddableImage } from './images';
 import { readSource, type PDFSource } from './source';
 import { createWorkerEngine } from '../worker/client';
-import type { OpenOptions, RenderedImage } from './types';
+import type { FallbackFont, OpenOptions, RenderedImage } from './types';
 
 export interface InitOptions extends WasmOptions {}
 
@@ -64,6 +64,17 @@ export const PDF = {
     const { engine, ready } = createWorkerEngine(worker, { ...initOptions, ...options });
     setEngine(ready.then(() => engine));
     await ready;
+  },
+
+  /**
+   * Provide a font for text whose font is not embedded in the PDF. PDFium brings substitutes for Latin text only, so
+   * Chinese, Japanese or Korean text without embedded fonts stays blank until you add one.
+   * Applies to documents opened afterwards.
+   * @example await PDF.addFallbackFont('/fonts/NotoSansSC-Regular.otf', { scripts: ['chinese-simplified'] });
+   */
+  async addFallbackFont(source: PDFSource, options: Omit<FallbackFont, 'data'> = {}): Promise<void> {
+    const [engine, data] = await Promise.all([getEngine(), readSource(source)]);
+    await engine.addFallbackFont({ ...options, data });
   },
 
   /** Open a PDF from a URL, file path (Node.js), `File`/`Blob`, `ArrayBuffer`, `Uint8Array` or `Response`. */

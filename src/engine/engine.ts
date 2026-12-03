@@ -1,10 +1,12 @@
 import type { PdfiumModule } from './loader';
 import { Memory } from './memory';
+import { SystemFonts } from './system-fonts';
 import { PDFError, lastErrorCode } from '../core/errors';
 import { parseColor } from '../core/color';
 import { apply, invert, type Matrix } from '../core/matrix';
 import type {
   DocumentInfo,
+  FallbackFont,
   Metadata,
   PageBoxName,
   PageInfo,
@@ -61,8 +63,15 @@ export class EngineCore {
   protected docs = new Map<number, DocCtx>();
   private nextId = 1;
 
+  protected readonly systemFonts: SystemFonts;
+
   constructor(readonly m: PdfiumModule) {
     this.mem = new Memory(m);
+    this.systemFonts = new SystemFonts(m, this.mem);
+  }
+
+  addFallbackFont(font: FallbackFont): void {
+    this.systemFonts.add(font);
   }
 
   // ---------------------------------------------------------------- internals

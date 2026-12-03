@@ -18,10 +18,17 @@ const chunks = await doc.split(10);                       // 10-page documents
 const merged = await PDF.merge([fileA, fileB, docC]);
 const handout = await doc.nUp({ cols: 2, rows: 2 });      // 4 pages per sheet
 
-await p.setBox('crop', { left: 36, bottom: 36, right: 576, top: 756 });
+await p.crop({ x: 36, y: 36, width: 540, height: 720 });  // page space; setBox() gives access to all raw boxes
 ```
 
 `PDFPage` objects stay valid across these operations; `page.index` updates.
+
+## Images to PDF
+
+```ts
+const album = await PDF.fromImages(input.files);                            // pages as large as the images
+const scans = await PDF.fromImages(files, { size: 'A4', margin: 24 });      // centred on paper
+```
 
 ## Metadata
 

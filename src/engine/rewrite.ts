@@ -160,7 +160,7 @@ export class RewriteEngine extends ContentEngine {
       const style = this.firstStyle(docId, index, m)!;
       let { font } = style;
       if (replacement && !this.fontCanRender(docId, index, font, replacement)) {
-        const probe = this.newTextObj(docId, fallback ?? matchingStandardFont(this.fontName(font)), style.size);
+        const probe = this.newTextObj(docId, fallback ?? matchingStandardFont(this.fontName(font)), style.size, replacement);
         probes.push(probe);
         font = this.m.FPDFTextObj_GetFont(probe);
       }

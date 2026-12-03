@@ -7,12 +7,14 @@ await page.addText('Hello\nWorld', { x: 72, y: 72, fontSize: 18, color: 'navy', 
 await page.addText('Rotated', { x: 300, y: 400, rotation: 30, opacity: 0.5 });
 ```
 
-Standard fonts cover Latin-1. For any other script, embed a TrueType/OpenType font:
+Text wraps and aligns inside `maxWidth`, and can be measured first:
 
 ```ts
-const font = await doc.loadFont(await (await fetch('/NotoSansSC-Regular.ttf')).arrayBuffer());
-await page.addText('你好，世界', { x: 72, y: 72, fontSize: 20, font });
+await page.addText(paragraph, { x: 72, y: 120, maxWidth: 450, align: 'center', lineHeight: 1.5 });
+const { width, height, lines } = await doc.measureText(paragraph, { fontSize: 12, maxWidth: 450 });
 ```
+
+Standard fonts cover Latin-1. For other scripts see [Fonts & languages](./fonts.md).
 
 ## Images & vector graphics
 
@@ -29,6 +31,7 @@ await page.drawLine(a, b, { stroke: 'gray' });
 ```ts
 const objects = await page.getObjects();      // text runs, paths, images … with bounds
 await page.moveObject(objects[3].index, 0, 20);
+await page.updateObject(objects[4].index, { bounds: newRect, fill: 'navy', opacity: 0.5 });   // move, scale, recolour
 await page.removeObject(objects[5].index);
 const { image } = (await page.extractImages())[0];   // RGBA pixels
 ```
@@ -38,18 +41,45 @@ const { image } = (await page.extractImages())[0];   // RGBA pixels
 ```ts
 const { replaced } = await page.replaceText('Draft v1', 'Final v2');
 await doc.replaceText('2023', '2024', { wholeWord: true });
+
+// or address the text by position, e.g. a line the user clicked
+const { lines } = await page.getTextLayout();
+await page.replaceTextRange({ start: lines[4].start, length: lines[4].end - lines[4].start }, 'A new line');
 ```
 
 Each match is removed glyph-precisely, then the replacement is drawn at the same
 baseline, size, angle and color. The original embedded font is reused when it has the
-glyphs. Otherwise `fallbackFont` is used (default Helvetica; pass a `loadFont()` id for
-other scripts). Surrounding text is not reflowed.
+glyphs, otherwise a similar standard font or the [fallback font](./fonts.md).
+
+The rest of the line moves to make room, and justified lines stay justified. Paragraphs are not re-wrapped: if the new
+text is much longer, the line gets tighter before it grows past the margin.
+
+## Headers, footers & page numbers
+
+```ts
+await doc.addHeaderFooter({
+  header: { right: '{date}' },
+  footer: { left: '{title}', center: '{page} / {pages}' },
+  pages: doc.pages.slice(1),      // skip the cover
+  fontSize: 9,
+});
+```
 
 ## Watermarks
 
 ```ts
 await doc.addWatermark('CONFIDENTIAL', { opacity: 0.15, rotation: 45, fontSize: 72 });
 ```
+
+## Undo
+
+```ts
+const before = await doc.snapshot();
+await doc.replaceText('draft', 'final');
+await doc.restore(before);        // document and page objects stay valid
+```
+
+In the viewer, `viewer.edit()` does this for you and adds redo; see [Viewer](./viewer.md#undo-redo).
 
 ## Redaction
 

@@ -564,6 +564,34 @@ export type StandardFont =
   | 'Symbol'
   | 'ZapfDingbats';
 
+export type FontScript =
+  | 'latin'
+  | 'cyrillic'
+  | 'greek'
+  | 'chinese-simplified'
+  | 'chinese-traditional'
+  | 'japanese'
+  | 'korean'
+  | 'arabic'
+  | 'hebrew'
+  | 'thai';
+
+/** A font to use when a document refers to a font it does not contain. */
+export interface FallbackFont {
+  /** TrueType / OpenType file, or a collection (`.ttc`). */
+  data: Uint8Array;
+  /** Scripts to use it for. Without `scripts` and `names`: everything but Latin. */
+  scripts?: FontScript[];
+  /** Font names it stands in for, e.g. `['SimSun', 'Calibri']`. */
+  names?: string[];
+  /** 100–900. Default 400. */
+  weight?: number;
+  italic?: boolean;
+  serif?: boolean;
+  /** Collections: which font to use. Default 0. */
+  index?: number;
+}
+
 export interface AddTextOptions {
   /** Position of the text's top-left corner in page space (first line). */
   x: number;

@@ -33,14 +33,14 @@ export class EditEngine extends RewriteEngine {
     if (!this.m.FPDFAnnot_AppendObject(annot, border)) return false;
     const words = label.replace(/([a-z])([A-Z])/g, '$1 $2').toUpperCase();
     const base = inner.height * 0.55;
-    const probe = this.newTextObj(docId, 'Helvetica-Bold', base);
+    const probe = this.newTextObj(docId, 'Helvetica-Bold', base, words);
     this.mem.withWString(words, (s) => this.m.FPDFText_SetText(probe, s));
     this.setMatrix(probe, [1, 0, 0, 1, 0, 0]);
     const w = this.mem.scratch(16, (b) => (this.m.FPDFPageObj_GetBounds(probe, b, b + 4, b + 8, b + 12), this.mem.getF32(b + 8) - this.mem.getF32(b)));
     this.m.FPDFPageObj_Destroy(probe);
     const size = w > inner.width * 0.88 ? (base * inner.width * 0.88) / w : base;
     const tw = (w * size) / base;
-    const obj = this.newTextObj(docId, 'Helvetica-Bold', size);
+    const obj = this.newTextObj(docId, 'Helvetica-Bold', size, words);
     this.mem.withWString(words, (s) => this.m.FPDFText_SetText(obj, s));
     const x = inner.x + (inner.width - tw) / 2;
     const y = inner.y + (inner.height - size * 0.72) / 2;
