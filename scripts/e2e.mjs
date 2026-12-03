@@ -18,6 +18,7 @@ async function check(name, fn) {
     console.log(`ok   ${name}${note ? `  (${note})` : ''}`);
   } catch (e) {
     failed++;
+    if (process.env.GITHUB_ACTIONS) console.log(`::error::${name}: ${String(e.message ?? e).split('\n').slice(0, 3).join(' ')}`);
     console.log(`FAIL ${name}\n     ${String(e.message ?? e).split('\n').slice(0, 4).join('\n     ')}`);
   }
 }
@@ -191,6 +192,7 @@ await check('fills in the form and signs it', async () => {
   for (let i = 0; i < 40; i++) await p.mouse.move(b.x + 60 + i * 8 + Math.sin(i / 2) * 22, b.y + 95 - Math.cos(i / 2) * 30);
   await p.mouse.up();
   await p.click('dialog button[type=submit]');
+  await p.waitForFunction(() => window.viewer.tool === 'stamp' && !document.querySelector('dialog'));
   await p.mouse.move(...(await point(p, 1, 150, 535)));
   await p.mouse.click(...(await point(p, 1, 150, 535)));
   await hasMore(p, 1, 'stamp', 0);
