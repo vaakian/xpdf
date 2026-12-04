@@ -2,7 +2,7 @@ import { defineConfig } from 'vitepress';
 
 export default defineConfig({
   title: 'xpdfjs',
-  description: 'Consumer-grade TypeScript PDF toolkit powered by PDFium WebAssembly',
+  description: 'Modern TypeScript PDF toolkit powered by PDFium WebAssembly',
   base: '/xpdf/',
   cleanUrls: true,
   themeConfig: {

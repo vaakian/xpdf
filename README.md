@@ -2,10 +2,12 @@
 
 # xpdf<sub>js</sub>
 
-**A consumer-grade TypeScript PDF toolkit powered by PDFium (WebAssembly).**
+**A modern TypeScript PDF toolkit powered by PDFium (WebAssembly).**
 Render · select · search · annotate · comment · fill in and sign · redact · rewrite · organise · save, in the browser and in Node.js.
 
 [Documentation](https://vaakian.github.io/xpdf/) · [Live demo](https://vaakian.github.io/xpdf/demo/) · [API spec](./docs/spec.md)
+
+English · [简体中文](./i18n/README.zh-CN.md) · [日本語](./i18n/README.ja.md) · [Français](./i18n/README.fr.md)
 
 </div>
 

@@ -1,7 +1,7 @@
 {
   "name": "xpdfjs",
-  "version": "0.1.0",
-  "description": "Consumer-grade TypeScript PDF toolkit powered by PDFium WebAssembly: render, select text, search, annotate, edit, redact, fill forms and save \u2014 in the browser and Node.js.",
+  "version": "0.1.1",
+  "description": "Modern TypeScript PDF toolkit powered by PDFium WebAssembly: render, select text, search, annotate, edit, redact, fill forms and save — in the browser and Node.js.",
   "keywords": [
     "pdf",
     "pdfium",
