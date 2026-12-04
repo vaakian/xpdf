@@ -117,12 +117,12 @@ await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type
 
 ## `pdfium.wasm` 从哪里来？
 
-- **Node.js：** 自动从 `node_modules/@embedpdf/pdfium` 读取。
+- **Node.js：** 自动从 `node_modules` 读取。
 - **浏览器：** 默认从 jsDelivr 获取，并锁定为与本包对应的确切版本。如需自行托管：
 
 ```ts
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'; // Vite
-await PDF.init({ wasmUrl });                             // 或 PDF.useWorker(worker, { wasmUrl })
+import wasmUrl from 'xpdfjs/pdfium.wasm?url'; // Vite
+await PDF.init({ wasmUrl });                  // 或 PDF.useWorker(worker, { wasmUrl })
 ```
 
 ## 功能
@@ -164,4 +164,4 @@ npm run e2e -- http://localhost:5173/  # 在 Chromium 中测试演示应用（�
 
 ## 许可证
 
-xpdfjs 采用 MIT 许可证。PDFium 采用 Apache-2.0（Google、Foxit）；WebAssembly 构建来自 [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium)（MIT）。
+xpdfjs 采用 MIT 许可证。PDFium 采用 Apache-2.0（Google、Foxit）；WebAssembly 构建的许可证全文随包附于 `dist/pdfium.LICENSE.txt`。

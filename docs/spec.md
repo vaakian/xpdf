@@ -20,7 +20,7 @@ system, error model, threading model, and known limitations. The
 ├───────────────────────────────┴──────────────────────────────┤
 │ PdfiumEngine — synchronous, handle-based, serializable I/O    │
 ├──────────────────────────────────────────────────────────────┤
-│ PDFium (C++) compiled to WebAssembly (@embedpdf/pdfium)       │
+│ PDFium (C++) compiled to WebAssembly                          │
 └──────────────────────────────────────────────────────────────┘
 ```
 

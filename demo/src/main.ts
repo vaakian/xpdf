@@ -2,7 +2,7 @@ import '@fontsource-variable/geist/index.css';
 import '@fontsource-variable/geist-mono/index.css';
 import '@fontsource-variable/caveat/index.css';
 import './style.css';
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';
+import wasmUrl from 'xpdfjs/pdfium.wasm?url';
 import { BookText, ChevronDown, CodeXml, Download, FileText, FolderOpen, Info, Keyboard, Layers, Lock, MessageSquareShare, PanelLeft, Printer, Redo2, Search, SunMoon, Undo2, Image } from 'lucide';
 import { PDF } from 'xpdfjs';
 import PdfWorker from 'xpdfjs/worker?worker';

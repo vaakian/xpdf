@@ -117,12 +117,12 @@ await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type
 
 ## D’où vient `pdfium.wasm` ?
 
-- **Node.js :** il est lu automatiquement dans `node_modules/@embedpdf/pdfium`.
+- **Node.js :** il est lu automatiquement dans `node_modules`.
 - **Navigateurs :** par défaut, il est téléchargé depuis jsDelivr, dans la version exacte utilisée par le paquet. Pour l’héberger vous-même :
 
 ```ts
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'; // Vite
-await PDF.init({ wasmUrl });                             // ou PDF.useWorker(worker, { wasmUrl })
+import wasmUrl from 'xpdfjs/pdfium.wasm?url'; // Vite
+await PDF.init({ wasmUrl });                  // ou PDF.useWorker(worker, { wasmUrl })
 ```
 
 ## Fonctionnalités
@@ -164,4 +164,4 @@ npm run e2e -- http://localhost:5173/  # la démo dans Chromium, pendant qu’el
 
 ## Licence
 
-xpdfjs est sous licence MIT. PDFium est sous licence Apache-2.0 (Google, Foxit) ; la version WebAssembly provient de [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) (MIT).
+xpdfjs est sous licence MIT. PDFium est sous licence Apache-2.0 (Google, Foxit) ; les textes de licence de la version WebAssembly sont fournis dans `dist/pdfium.LICENSE.txt`.

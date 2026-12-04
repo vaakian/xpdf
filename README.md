@@ -117,12 +117,12 @@ await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type
 
 ## Where does `pdfium.wasm` come from?
 
-- **Node.js:** it is read from `node_modules/@embedpdf/pdfium` automatically.
+- **Node.js:** it is read from `node_modules` automatically.
 - **Browsers:** by default it is fetched from jsDelivr, pinned to the exact bundled version. To self-host it:
 
 ```ts
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'; // Vite
-await PDF.init({ wasmUrl });                             // or PDF.useWorker(worker, { wasmUrl })
+import wasmUrl from 'xpdfjs/pdfium.wasm?url'; // Vite
+await PDF.init({ wasmUrl });                  // or PDF.useWorker(worker, { wasmUrl })
 ```
 
 ## Features
@@ -162,4 +162,4 @@ npm run e2e -- http://localhost:5173/  # the demo in Chromium, while it is runni
 
 ## License
 
-MIT for xpdfjs. PDFium is Apache-2.0 (Google, Foxit); the WebAssembly build is from [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium) (MIT).
+MIT for xpdfjs. PDFium is Apache-2.0 (Google, Foxit); the license texts for the WebAssembly build ship in `dist/pdfium.LICENSE.txt`.

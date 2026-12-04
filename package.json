@@ -1,6 +1,6 @@
 {
   "name": "xpdfjs",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Modern TypeScript PDF toolkit powered by PDFium WebAssembly: render, select text, search, annotate, edit, redact, fill forms and save — in the browser and Node.js.",
   "keywords": [
     "pdf",
@@ -39,6 +39,7 @@
       "import": "./dist/worker.js",
       "default": "./dist/worker.js"
     },
+    "./pdfium.wasm": "./dist/pdfium.wasm",
     "./package.json": "./package.json"
   },
   "files": [

@@ -28,7 +28,7 @@ By default, browsers fetch `pdfium.wasm` from jsDelivr, pinned to the bundled
 version. To serve it yourself:
 
 ```ts
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url';            // Vite
+import wasmUrl from 'xpdfjs/pdfium.wasm?url'; // Vite
 await PDF.useWorker(new PdfWorker(), { wasmUrl: new URL(wasmUrl, location.href).href });
 // main-thread mode:
 await PDF.init({ wasmUrl });

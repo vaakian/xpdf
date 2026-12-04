@@ -117,12 +117,12 @@ await PDF.useWorker(new Worker(new URL('xpdfjs/worker', import.meta.url), { type
 
 ## `pdfium.wasm` はどこから読み込まれる？
 
-- **Node.js：** `node_modules/@embedpdf/pdfium` から自動的に読み込まれます。
+- **Node.js：** `node_modules` から自動的に読み込まれます。
 - **ブラウザー：** 既定では、同梱版と完全に一致するバージョンを jsDelivr から取得します。自分でホストする場合：
 
 ```ts
-import wasmUrl from '@embedpdf/pdfium/pdfium.wasm?url'; // Vite
-await PDF.init({ wasmUrl });                             // または PDF.useWorker(worker, { wasmUrl })
+import wasmUrl from 'xpdfjs/pdfium.wasm?url'; // Vite
+await PDF.init({ wasmUrl });                  // または PDF.useWorker(worker, { wasmUrl })
 ```
 
 ## 機能
@@ -164,4 +164,4 @@ npm run e2e -- http://localhost:5173/  # 起動中のデモを Chromium でテ�
 
 ## ライセンス
 
-xpdfjs は MIT ライセンスです。PDFium は Apache-2.0（Google、Foxit）、WebAssembly ビルドは [`@embedpdf/pdfium`](https://www.npmjs.com/package/@embedpdf/pdfium)（MIT）のものです。
+xpdfjs は MIT ライセンスです。PDFium は Apache-2.0（Google、Foxit）です。WebAssembly ビルドのライセンス全文は `dist/pdfium.LICENSE.txt` に同梱しています。

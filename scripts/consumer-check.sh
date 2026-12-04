@@ -19,7 +19,7 @@ await p.addText('consumer ok', { x: 50, y: 50 });
 const re = await PDF.open(await doc.save());
 console.log('esm:', (await re.getPage(0).getText()).trim(), typeof PDFViewer, PageSizes.A4.width);
 console.log('worker:', import.meta.resolve('xpdfjs/worker').split('node_modules/')[1]);
-console.log('wasm:', require.resolve('@embedpdf/pdfium/pdfium.wasm').split('node_modules/')[1]);
+console.log('wasm:', require.resolve('xpdfjs/pdfium.wasm').split('node_modules/')[1]);
 EOF
 node a.mjs
 node -e "const {PDF}=require('xpdfjs'); PDF.create().then(d=>d.addPage()).then(p=>console.log('cjs:', p.width))"

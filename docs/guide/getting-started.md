@@ -7,8 +7,7 @@ npm i xpdfjs
 ```
 
 xpdfjs ships ESM and CommonJS builds plus TypeScript declarations. The PDFium
-WebAssembly binary (~4.6 MB, ~2 MB gzipped) comes from the `@embedpdf/pdfium`
-dependency.
+WebAssembly binary (~4.6 MB, ~2 MB gzipped) is included.
 
 ## Open, render, save
 

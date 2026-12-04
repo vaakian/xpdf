@@ -10,7 +10,7 @@ export interface WasmOptions {
   wasmBinary?: ArrayBuffer | Uint8Array;
 }
 
-/** URL of the PDFium wasm binary that matches the bundled `@embedpdf/pdfium` version. */
+/** URL of the PDFium wasm binary that matches the bundled glue code. */
 export const PDFIUM_WASM_CDN_URL: string = DEFAULT_PDFIUM_WASM_URL;
 
 /** Import a Node built-in without letting bundlers try to resolve it. */
