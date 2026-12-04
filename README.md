@@ -21,10 +21,8 @@ Render · select · search · annotate · comment · fill in and sign · redact 
 
 ## Install
 
-> **Not on npm yet.** Until the first release, install from GitHub (the package builds itself on install):
-
 ```bash
-npm i github:vaakian/xpdf      # later: npm i xpdfjs
+npm i xpdfjs
 ```
 
 ## 30-second tour
