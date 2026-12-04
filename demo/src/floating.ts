@@ -17,7 +17,9 @@ const sep = () => h('i', { class: 'sep' });
 // ---------------------------------------------------------------- text
 
 async function mark(style: MarkupStyle, color: string, comment = false) {
-  const made = await call(code`await viewer.markSelection(${style}, ${{ color }});`, () => viewer.markSelection(style, { color }));
+  // an empty comment asks for an annotation of its own, even inside a highlight of the same colour
+  const options = comment ? { color, contents: '' } : { color };
+  const made = await call(code`await viewer.markSelection(${style}, ${options});`, () => viewer.markSelection(style, options));
   if (comment && made[0]) await viewer.openAnnotation(made[0]);
 }
 

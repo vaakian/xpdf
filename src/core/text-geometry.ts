@@ -142,6 +142,12 @@ export function isOverText(layout: TextLayout, p: Point, tolerance = 2): boolean
   return false;
 }
 
+/** Whether the line containing an offset runs up or down the page. */
+export function isVertical(layout: TextLayout, offset: number): boolean {
+  const { lines, lineOf } = prepare(layout);
+  return !!lines[lineOf[Math.min(offset, lineOf.length - 1)]]?.vertical;
+}
+
 /** One highlight rectangle per line fragment of `[start, end)`, aligned to the line box. */
 export function rangeRects(layout: TextLayout, start: number, end: number): Rect[] {
   if (end <= start) return [];

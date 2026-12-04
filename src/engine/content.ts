@@ -3,7 +3,7 @@ import type { DocCtx } from './engine';
 import { PDFError } from '../core/errors';
 import { parseColor } from '../core/color';
 import { apply, transformRect, type Matrix } from '../core/matrix';
-import { textArtwork } from '../core/text-art';
+import { textArtwork } from '../core/artwork';
 import { TrueTypeFont } from '../core/truetype';
 import type {
   AddTextOptions,

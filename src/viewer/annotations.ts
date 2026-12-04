@@ -4,6 +4,7 @@ import type { Annotation, AnnotationInput, AnnotationPatch, Point } from '../cor
 import { editInline, openCard } from './editors';
 import { hitsAnnotation, manipulation } from './geometry';
 import type { HistoryEntry } from './history';
+import { planMarkup, type MarkupInput } from './markup';
 import type { TransformTarget } from './transformer';
 import type { PageView } from './types';
 import type { PDFViewer } from './viewer';
@@ -73,6 +74,49 @@ export class AnnotationLayer {
         redo: async () => void (made = await add()),
       });
       return made;
+    });
+  }
+
+  /** Mark up text in place of the markup of the same kind that is already there. */
+  mark(label: string, items: { page: PDFPage; input: MarkupInput; vertical: boolean }[]): Promise<Annotation[]> {
+    return this.viewer._history.run(async () => {
+      type Event = ['annotationcreate' | 'annotationupdate' | 'annotationremove', Annotation];
+      const steps: { redo(): Promise<Event>; undo(): Promise<Event> }[] = [];
+      const kept: Annotation[] = [];
+      const add = (page: PDFPage, input: AnnotationInput) => async (): Promise<Event> => ['annotationcreate', await page.addAnnotation(input)];
+      const remove = (page: PDFPage, id: string) => async (): Promise<Event> => {
+        const a = await page.getAnnotation(id);
+        await page.removeAnnotation(id);
+        return ['annotationremove', a];
+      };
+      const update = (page: PDFPage, id: string, patch: AnnotationPatch) => async (): Promise<Event> => ['annotationupdate', await page.updateAnnotation(id, patch)];
+      const create = (page: PDFPage, input: AnnotationInput) => {
+        const id = `xpdf-mark-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+        steps.push({ redo: add(page, { ...input, id }), undo: remove(page, id) });
+      };
+      for (const { page, input, vertical } of items) {
+        const plan = planMarkup(input, await page.getAnnotations(), vertical);
+        for (const a of plan.remove) steps.push({ redo: remove(page, a.id), undo: add(page, annotationToInput(a)!) });
+        for (const { a, patch } of plan.update) steps.push({ redo: update(page, a.id, patch), undo: update(page, a.id, inversePatch(a, patch)) });
+        kept.push(...plan.kept);
+        if (plan.rects.length) create(page, { ...input, rects: plan.rects });
+        // all of the text belongs to annotations with comments of their own: join the conversation
+        else if (input.contents) create(page, { type: 'note', point: { x: plan.kept[0].rect.x, y: plan.kept[0].rect.y }, contents: input.contents, author: input.author, inReplyTo: plan.kept[0].id });
+      }
+      const pages = [...new Set(items.map((i) => i.page))];
+      const run = async (list: (() => Promise<Event>)[]) => {
+        const events: Event[] = [];
+        for (const step of list) events.push(await step());
+        await this.viewer._changed(pages, false);
+        for (const [name, annotation] of events) this.viewer._emit(name, { annotation });
+        return events;
+      };
+      if (!steps.length) return kept;
+      const redo = () => run(steps.map((s) => s.redo));
+      const events = await redo();
+      this.viewer._history.push({ label, undo: async () => void (await run(steps.map((s) => s.undo).reverse())), redo: async () => void (await redo()) });
+      const changed = new Map(events.map(([, a]) => [a.id, a]));
+      return [...events.filter(([name, a]) => name === 'annotationcreate' && !a.inReplyTo).map(([, a]) => a), ...kept.map((a) => changed.get(a.id) ?? a)];
     });
   }
 

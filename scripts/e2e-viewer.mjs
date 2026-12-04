@@ -258,6 +258,72 @@ await test('selection: mark with undo, search follows edits', async () => {
   await until(() => viewer.searchMatches.length === 1);
 });
 
+await test('highlighter: even across lines, replaces what it passes over', async () => {
+  // the box of a phrase on the page
+  const box = (t) => page.evaluate(async (t) => { const [m] = await doc.getPage(0).search(t); return m.rects[0]; }, t);
+  const brush = async (from, to, color) => {
+    await page.evaluate((c) => viewer.setTool('highlight', { color: c }), color);
+    const [a, b] = [await box(from), await box(to)];
+    await dragTo([a.x + 0.5, a.y + a.height / 2], [b.x + b.width - 0.5, b.y + b.height / 2]);
+    await settled();
+    await page.waitForTimeout(60);
+    await settled();
+  };
+  const marks = async () => (await annots()).filter((a) => a.type === 'highlight');
+  /** Colours of the page over an area, apart from black text: each must be one of the markers or paper. */
+  const colours = (r) => page.evaluate(async (r) => {
+    const { data } = await doc.getPage(0).render({ region: r, scale: 3 });
+    const seen = {};
+    for (let i = 0; i < data.length; i += 4) if (data[i] > 200 || data[i + 1] > 200) { const k = [data[i], data[i + 1], data[i + 2]].join(); seen[k] = (seen[k] ?? 0) + 1; }
+    return Object.entries(seen).sort((a, b) => b[1] - a[1]).map(([k]) => k);
+  }, r);
+
+  await brush('quick', 'right below', '#ffe45c');
+  let [a, ...more] = await marks();
+  assert.equal(more.length, 0); assert.equal(a.rects.length, 2);
+  // where the bands of the two lines meet, no pixel has the marker's colour twice
+  const both = { x: a.rects[0].x + 5, y: a.rects[0].y + 1, width: 100, height: a.rects[1].y + a.rects[1].height - a.rects[0].y - 2 };
+  assert.ok(a.rects[0].y + a.rects[0].height + 8 > a.rects[1].y);
+  const seen = await colours(both);
+  assert.equal(seen[0], '255,228,92');
+  assert.ok(!seen.includes('255,203,33'), 'dark stripe');
+
+  // the same colour again changes nothing, not even the history
+  const label = await page.evaluate(() => JSON.stringify(viewer.history));
+  await brush('brown', 'fox', '#ffe45c');
+  assert.equal((await marks()).length, 1);
+  assert.equal(await page.evaluate(() => JSON.stringify(viewer.history)), label);
+
+  // another colour takes over its part
+  await brush('brown', 'fox', '#a5d6a7');
+  let list = await marks();
+  assert.deepEqual(list.map((x) => [x.color, x.rects.length]), [['#ffe45c', 3], ['#a5d6a7', 1]]);
+  assert.equal((await colours(await box('brown')))[0], '165,214,167');
+  await undo(); await settled();
+  list = await marks();
+  assert.equal(list.length, 1); assert.deepEqual(list[0].rects, a.rects);
+  await redo(); await settled();
+  assert.equal((await marks()).length, 2);
+
+  // passing over everything leaves one mark, at the same strength
+  await brush('quick', 'right below', '#90caf9');
+  list = await marks();
+  assert.deepEqual(list.map((x) => [x.color, x.rects.length]), [['#90caf9', 2]]);
+  assert.equal((await colours(await box('brown')))[0], '144,202,249');
+
+  // comments survive: the annotation takes on the new colour
+  await page.evaluate(async (a) => { await viewer.updateAnnotation(a, { contents: 'Check this' }); }, list[0]);
+  await brush('The', 'right below', '#ffe45c');
+  list = await marks();
+  assert.deepEqual(list.map((x) => [x.color, x.contents ?? '']), [['#ffe45c', 'Check this'], ['#ffe45c', '']]);
+  await undo(); await settled();
+  assert.deepEqual((await marks()).map((x) => x.color), ['#90caf9']);
+
+  // on request, annotations pile up
+  await page.evaluate(async () => { const t = (await doc.getPage(0).getText()).indexOf('quick'); await viewer.selectText(0, t, t + 5); await viewer.markSelection('highlight', { color: '#ffe45c', overlap: 'stack' }); });
+  assert.equal((await marks()).length, 2);
+});
+
 await test('stamp: ghost and placement', async () => {
   await page.evaluate(async () => { const c = new OffscreenCanvas(80, 40); const x = c.getContext('2d'); x.strokeStyle = '#00f'; x.lineWidth = 4; x.ellipse(40, 20, 30, 12, 0, 0, 7); x.stroke(); const image = new Uint8Array(await (await c.convertToBlob()).arrayBuffer()); viewer.setTool('stamp', { stamp: { image, width: 120, height: 60 } }); });
   await page.mouse.move(...(await at(300, 300)));

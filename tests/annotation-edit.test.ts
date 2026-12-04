@@ -116,4 +116,42 @@ describe('annotation geometry, artwork and threads', () => {
     await other.importAnnotations(JSON.parse(json)); // same ids: replaced, not duplicated
     expect(await other.getAnnotations()).toHaveLength(8);
   });
+
+  it('paints the lines of a highlight evenly and keeps the text readable', async () => {
+    for (const rotation of [0, 90] as const) {
+      const d = await PDF.create();
+      const p = await d.addPage({ width: 200, height: 200 });
+      await p.addShape('square', { x: 60, y: 10, width: 10, height: 40 }, { color: '#000000', fillColor: '#000000' });
+      await p.flatten();
+      await p.setRotation(rotation);
+      for (const second of [20, 22]) { // overlapping and touching bands
+        const a = await p.addAnnotation({ type: 'highlight', rects: [{ x: 10, y: 10, width: 120, height: 12 }, { x: 10, y: second, width: 100, height: 12 }], color: '#ffe45c' });
+        for (const page of [p, (await PDF.open(await d.save())).getPage(0)]) {
+          for (const scale of [1, 1.3, 2.77]) {
+            const img = await page.render({ scale });
+            for (let y = Math.ceil(11 * scale); y < Math.floor((second + 11) * scale); y++) expect(pixel(img, Math.round(30 * scale), y)).toEqual([255, 228, 92, 255]);
+          }
+          const img = await page.render();
+          if (!rotation) expect(pixel(img, 65, 25)).toEqual([0, 0, 0, 255]);
+          expect(pixel(img, 30, second + 14)).toEqual([255, 255, 255, 255]);
+        }
+        await p.removeAnnotation(a.id);
+      }
+    }
+  });
+
+  it('shortens markup in place', async () => {
+    const rects = [10, 30, 50].map((y) => ({ x: 10, y, width: 50, height: 12 }));
+    for (const type of ['highlight', 'underline'] as const) {
+      const a = await page.addAnnotation({ type, rects, contents: 'Why?' });
+      const reply = await page.reply(a, 'Because');
+      expect((await page.updateAnnotation(a.id, { rects: rects.slice(1, 2) })).rects).toEqual(rects.slice(1, 2));
+      expect(await page.updateAnnotation(a.id, { rects })).toMatchObject({ id: a.id, rects, contents: 'Why?', created: a.created });
+      await page.updateAnnotation(a.id, { rects: rects.slice(2) });
+      const all = await (await PDF.open(await doc.save())).getPage(0).getAnnotations();
+      expect(all.find((x) => x.id === a.id)?.rects).toEqual(rects.slice(2));
+      expect(all.find((x) => x.id === reply.id)?.inReplyTo).toBe(a.id);
+    }
+    await expect(page.updateAnnotation((await page.getAnnotations())[0].id, { rects: [] })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
 });

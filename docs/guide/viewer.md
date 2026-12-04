@@ -57,6 +57,10 @@ viewer.setToolStyle({ color: 'navy' });     // change the style of the current t
 `select pan edit highlight underline strikeout squiggly ink eraser rect ellipse line arrow text note stamp redact redact-area`
 — see the [reference](../spec.md#_7-2-tools) for what each one does and which style it uses.
 
+Marking text that is already marked replaces the old mark instead of piling up: another colour takes over its part, the
+same colour only fills the gaps. Highlights with comments are never deleted, they change colour.
+`viewer.markSelection('highlight', { color, overlap: 'stack' })` puts one on top of the other.
+
 With the select tool, annotations can be dragged, resized, nudged with the arrow keys, duplicated and deleted.
 Double-click a text box to change its text, or anything else to comment on it. Notes open with one click.
 

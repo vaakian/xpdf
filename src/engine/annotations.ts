@@ -1,6 +1,7 @@
 import { TextEngine } from './text';
 import { PDFError } from '../core/errors';
-import { parseColor, toHex } from '../core/color';
+import { markupColor, parseColor, toHex } from '../core/color';
+import { highlightArtwork } from '../core/artwork';
 import { apply, transformRect } from '../core/matrix';
 import type {
   Annotation,
@@ -127,7 +128,12 @@ export class AnnotationEngine extends TextEngine {
   }
 
   private setQuads(docId: number, index: number, annot: number, rects: Rect[]): void {
-    const existing = this.m.FPDFAnnot_CountAttachmentPoints(annot);
+    let existing = this.m.FPDFAnnot_CountAttachmentPoints(annot);
+    if (existing > rects.length) {
+      // there is no call to remove quads: overwrite the list, so that appending starts a new one
+      this.setStr(annot, 'QuadPoints', '');
+      existing = 0;
+    }
     rects.forEach((r, i) => {
       const u = this.userRect(docId, index, r);
       // PDF quad order: top-left, top-right, bottom-left, bottom-right
@@ -391,7 +397,7 @@ export class AnnotationEngine extends TextEngine {
           if (!input.rects?.length) throw new PDFError('INVALID_ARGUMENT', 'rects must not be empty');
           this.setRect(docId, index, a, this.boundsOf(input.rects));
           this.setQuads(docId, index, a, input.rects);
-          this.setColor(a, COLOR.stroke, input.color ?? (input.type === 'highlight' ? '#ffeb3b' : '#e53935'));
+          this.setColor(a, COLOR.stroke, input.color ?? markupColor(input.type));
           break;
         }
         case 'redact': {
@@ -504,7 +510,7 @@ export class AnnotationEngine extends TextEngine {
           break;
         }
       }
-      if (!skipAppearance && !(input.type === 'freetext' && this.drawTextBox(a, this.readAnnot(docId, index, a)))) this.m.EPDFAnnot_GenerateAppearance(a);
+      if (!skipAppearance) this.drawAppearance(docId, index, a);
       ok = true;
       return this.readAnnot(docId, index, a);
     } finally {
@@ -512,6 +518,24 @@ export class AnnotationEngine extends TextEngine {
       if (!ok) this.removeAnnotation(docId, index, id);
       else this.invalidatePage(docId, index);
     }
+  }
+
+  private drawAppearance(docId: number, index: number, annot: number): void {
+    const a = this.readAnnot(docId, index, annot);
+    if (a.type === 'highlight' ? !this.drawHighlight(docId, index, annot, a) : !this.drawTextBox(annot, a)) this.m.EPDFAnnot_GenerateAppearance(annot);
+  }
+
+  /** PDFium paints the bands of a highlight one by one, which leaves a dark stripe between lines of text. */
+  private drawHighlight(docId: number, index: number, annot: number, a: Annotation): boolean {
+    const u = this.userRect(docId, index, a.rect);
+    const [width, height] = [u.right - u.left, u.top - u.bottom];
+    if (!a.rects || !a.color || width <= 0 || height <= 0) return false;
+    const bands = a.rects.map((r) => {
+      const b = this.userRect(docId, index, r);
+      return { x: b.left - u.left, y: b.bottom - u.bottom, width: b.right - b.left, height: b.top - b.bottom };
+    });
+    this.setAppearanceFromPdf(annot, highlightArtwork(width, height, bands, parseColor(a.color), a.opacity));
+    return true;
   }
 
   /** Hook: draw a text box whose text PDFium cannot draw itself. */
@@ -559,12 +583,7 @@ export class AnnotationEngine extends TextEngine {
 
   updateAnnotation(docId: number, index: number, id: string, patch: AnnotationPatch): Annotation {
     const current = this.getAnnotation(docId, index, id);
-    if (patch.rects && MARKUP.has(current.type) && patch.rects.length < (current.rects?.length ?? 0)) {
-      // Quad lists cannot be shrunk in place: recreate the annotation with the same id.
-      const input = this.toInput(current, patch);
-      this.removeAnnotation(docId, index, id);
-      return this.addAnnotation(docId, index, input);
-    }
+    if (patch.rects && !patch.rects.length) throw new PDFError('INVALID_ARGUMENT', 'rects must not be empty');
     const res = this.withAnnot(docId, index, id, (a) => {
       if (patch.contents !== undefined) this.setStr(a, 'Contents', patch.contents);
       if (patch.text !== undefined) this.setStr(a, 'Contents', patch.text);
@@ -588,7 +607,7 @@ export class AnnotationEngine extends TextEngine {
         if (patch.rect) this.m.EPDFAnnot_UpdateAppearanceToRect(a, 2 /* stretch */);
       } else if (current.type !== 'link' && !current.inReplyTo) {
         if (current.type === 'freetext') this.m.FPDFAnnot_SetAP(a, 0, 0);
-        if (!this.drawTextBox(a, this.readAnnot(docId, index, a))) this.m.EPDFAnnot_GenerateAppearance(a);
+        this.drawAppearance(docId, index, a);
       }
       return this.readAnnot(docId, index, a);
     });
@@ -634,20 +653,6 @@ export class AnnotationEngine extends TextEngine {
       return;
     }
     if (to) this.setRect(docId, index, a, to);
-  }
-
-  private toInput(a: Annotation, patch: AnnotationPatch): AnnotationInput {
-    const base = {
-      id: a.id.startsWith('#') ? undefined : a.id,
-      color: patch.color ?? a.color,
-      opacity: patch.opacity ?? a.opacity,
-      contents: patch.contents ?? a.contents,
-      author: patch.author ?? a.author,
-      subject: patch.subject ?? a.subject,
-      flags: { ...a.flags, ...patch.flags },
-    };
-    if (a.type === 'redact') return { ...base, type: 'redact', rects: patch.rects ?? a.rects ?? [], fillColor: patch.fillColor ?? a.fillColor };
-    return { ...base, type: a.type as 'highlight', rects: patch.rects ?? a.rects ?? [] };
   }
 
   removeAnnotation(docId: number, index: number, id: string): boolean {

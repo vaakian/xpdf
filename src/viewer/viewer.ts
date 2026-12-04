@@ -3,7 +3,7 @@ import { PDFDocument, type PageRef } from '../core/document';
 import { PDFError } from '../core/errors';
 import type { PDFPage } from '../core/page';
 import type { PDFSource } from '../core/source';
-import { charAt, hitOffset, isOverText, lineRange, rangeRects, rangeText, wordRange } from '../core/text-geometry';
+import { charAt, hitOffset, isOverText, isVertical, lineRange, rangeRects, rangeText, wordRange } from '../core/text-geometry';
 import type { Annotation, AnnotationInput, AnnotationPatch, ColorInput, OpenOptions, Point, Rect, SearchMatch, SearchOptions, TextLayout } from '../core/types';
 import { AnnotationLayer, annotationLabel } from './annotations';
 import { ContentEditor } from './content-editor';
@@ -1022,9 +1022,16 @@ export class PDFViewer {
 
   /**
    * Mark up the selected text, with undo. `redact` removes it for good.
-   * Resolves to the new annotations (none for `redact`).
+   *
+   * Markup of the same style that is already there gives way: it is cut back or removed, and takes on the new look
+   * where it carries comments. Pass `overlap: 'stack'` to put the new annotation on top instead.
+   *
+   * Resolves to the annotations that now mark the text, new ones first (none for `redact`).
    */
-  async markSelection(style: MarkupStyle = 'highlight', options: { color?: ColorInput; opacity?: number; contents?: string } = {}): Promise<Annotation[]> {
+  async markSelection(
+    style: MarkupStyle = 'highlight',
+    options: { color?: ColorInput; opacity?: number; contents?: string; overlap?: 'replace' | 'stack' } = {},
+  ): Promise<Annotation[]> {
     const ranges = this.getSelection()?.ranges.filter((r) => r.rects.length) ?? [];
     if (!ranges.length) return [];
     this.setSelection(null);
@@ -1039,13 +1046,13 @@ export class PDFViewer {
       );
       return [];
     }
-    return this._annotations.create(
-      MARKUP_LABELS[style],
-      ranges.map((r) => ({
-        page: this._page(r.pageIndex),
-        input: { type: style, rects: r.rects, color: options.color, opacity: options.opacity, contents: options.contents, author: this.options.author },
-      })),
-    );
+    const { color, opacity, contents } = options;
+    const items = ranges.map((r) => ({
+      page: this._page(r.pageIndex),
+      input: { type: style, rects: r.rects, color, opacity, contents, author: this.options.author },
+      vertical: isVertical(this._views[r.pageIndex].layout!, r.start),
+    }));
+    return options.overlap === 'stack' ? this._annotations.create(MARKUP_LABELS[style], items) : this._annotations.mark(MARKUP_LABELS[style], items);
   }
 
   private setSelection(next: SelectionState | null, emit = true): void {

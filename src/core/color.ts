@@ -47,3 +47,6 @@ function clamp255(n: number): number {
 function clamp01(n: number): number {
   return Math.max(0, Math.min(1, n));
 }
+
+/** Colour of text markup created without one. */
+export const markupColor = (type: string) => (type === 'highlight' ? '#ffeb3b' : '#e53935');

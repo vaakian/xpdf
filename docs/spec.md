@@ -428,7 +428,7 @@ new PDFViewer(container: HTMLElement, options?: ViewerOptions)
 | `duplicateAnnotation(a)`, `replyTo(a, text)` | |
 | `selectAnnotation(a)`, `deleteSelectedAnnotation()` | |
 | `openAnnotation(a)` | scroll to it and open its editor: the text of a text box, otherwise the comment card |
-| `markSelection(style, { color, opacity, contents }?)` | `highlight underline strikeout squiggly redact` for the selected text |
+| `markSelection(style, { color, opacity, contents, overlap }?)` | `highlight underline strikeout squiggly redact` for the selected text. Replaces markup of the same style under it (comments are kept), unless `overlap` is `'stack'` |
 | `setFormField(name, value)` | |
 | `edit(label, (doc) => …)` | run any document API calls as one undoable step (see 7.3) |
 | `undo()`, `redo()` | resolve to `false` when there is nothing to do |
