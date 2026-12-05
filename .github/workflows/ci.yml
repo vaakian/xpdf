@@ -38,6 +38,10 @@ jobs:
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e:viewer
+      - name: Docs
+        run: |
+          npm run docs:build
+          npm run e2e:docs
       - name: Demo
         run: |
           npm --prefix demo ci

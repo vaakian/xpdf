@@ -8,10 +8,11 @@ xpdfjs: a TypeScript PDF toolkit on PDFium WebAssembly (render, text, search, an
 - `npm test`: vitest (Node, uses `tests/fixtures`)
 - `npm run build`: tsup, writes `dist/` including `pdfium.wasm`
 - `npm run e2e` / `npm run e2e:viewer`: Playwright browser tests. Run `build` first.
+- `npm run e2e:docs`: Playwright test of the docs site and its animated demos. Run `docs:build` first.
 - `npm run demo`: build and start the demo app in `demo/`
 - `npm run docs:dev`: VitePress docs in `docs/`
 
-CI runs typecheck, test, build and the e2e viewer test. Run the first three before finishing a change.
+CI runs typecheck, test, build and the e2e viewer and docs tests. Run the first three before finishing a change.
 
 ## Layout
 
