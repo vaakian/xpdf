@@ -1,3 +1,7 @@
+<script setup>
+import PdfMotionDemo from '../.vitepress/theme/PdfMotionDemo.vue';
+</script>
+
 # Text, selection & search
 
 ## Extraction
@@ -49,6 +53,8 @@ await page.getTextInRect({ x: 50, y: 50, width: 200, height: 100 }); // marquee
 ```
 
 ## Search
+
+<PdfMotionDemo mode="search" />
 
 ```ts
 const matches = await doc.search('pdfium', { matchCase: false, wholeWord: true, limit: 100 });

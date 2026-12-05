@@ -1,9 +1,15 @@
+<script setup>
+import PdfMotionDemo from '../.vitepress/theme/PdfMotionDemo.vue';
+</script>
+
 # Annotations
 
 All annotations are real PDF annotations with generated appearance streams, so
 they look the same in Acrobat, Chrome, Preview, etc.
 
 ## Shortcuts
+
+<PdfMotionDemo mode="highlight" />
 
 ```ts
 await page.highlight('important');                          // every match on the page

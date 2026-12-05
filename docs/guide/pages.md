@@ -1,4 +1,10 @@
+<script setup>
+import PdfMotionDemo from '../.vitepress/theme/PdfMotionDemo.vue';
+</script>
+
 # Pages & documents
+
+<PdfMotionDemo mode="reorder" />
 
 ```ts
 const doc = await PDF.create();

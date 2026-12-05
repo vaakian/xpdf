@@ -1,4 +1,10 @@
+<script setup>
+import PdfMotionDemo from '../.vitepress/theme/PdfMotionDemo.vue';
+</script>
+
 # Forms
+
+<PdfMotionDemo mode="forms" />
 
 ```ts
 const fields = await doc.getFormFields();

@@ -1,3 +1,7 @@
+<script setup>
+import PdfMotionDemo from '../.vitepress/theme/PdfMotionDemo.vue';
+</script>
+
 # Editing content
 
 ## Text
@@ -37,6 +41,8 @@ const { image } = (await page.extractImages())[0];   // RGBA pixels
 ```
 
 ## Rewriting text
+
+<PdfMotionDemo mode="edit" />
 
 ```ts
 const { replaced } = await page.replaceText('Draft v1', 'Final v2');
@@ -94,6 +100,8 @@ await page.applyRedactions();
 
 Redaction **removes** the underlying text, images and vector content, so it is
 not just a black box drawn on top.
+
+<PdfMotionDemo mode="redact" />
 
 Save with the default options afterwards. `save({ incremental: true })` appends to the
 original file, so the redacted content would still be in it.
