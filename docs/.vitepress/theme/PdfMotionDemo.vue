@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { withBase } from 'vitepress';
 import PdfMotionPreview from './PdfMotionPreview.vue';
 import { exampleOrder, examples, type Example } from './pdf-motion-examples';
+import { data as highlighted } from './pdf-motion-code.data';
 
 const props = defineProps<{ mode?: Example }>();
 const selected = ref<Example>('search');
@@ -42,7 +43,7 @@ onUnmounted(() => observer?.disconnect());
 </script>
 
 <template>
-  <figure class="pdf-motion-demo">
+  <figure class="pdf-motion-demo" :class="{ playing: visible && !paused }">
     <div class="toolbar">
       <span class="filename"><span class="file-icon" aria-hidden="true"></span>release-notes.pdf</span>
       <div class="playback">
@@ -55,8 +56,10 @@ onUnmounted(() => observer?.disconnect());
       </div>
     </div>
 
-    <div ref="preview" class="preview" :class="{ playing: visible && !paused }" aria-hidden="true">
-      <PdfMotionPreview :key="`${current}-${revision}`" :mode="current" @cycle="advance" />
+    <div ref="preview" class="preview" aria-hidden="true">
+      <Transition name="scene" mode="out-in">
+        <PdfMotionPreview :key="`${current}-${revision}`" :mode="current" @cycle="advance" />
+      </Transition>
     </div>
 
     <figcaption class="caption">
@@ -64,11 +67,12 @@ onUnmounted(() => observer?.disconnect());
         <button v-for="id in exampleOrder" :key="id" type="button"
           :aria-pressed="id === current" @click="selected = id">
           {{ examples[id].label }}
+          <span v-if="id === current" :key="revision" class="tab-progress" aria-hidden="true"></span>
         </button>
       </div>
       <div class="result">{{ example.caption }}</div>
       <div v-if="!mode" class="api-example">
-        <code>{{ example.code }}</code>
+        <code class="vp-code" v-html="highlighted[current]"></code>
         <a :href="withBase(example.guide)" :aria-label="`${example.label} guide`">Guide →</a>
       </div>
     </figcaption>
@@ -150,16 +154,26 @@ button:focus-visible {
   font-size: 17px;
 }
 
-.preview {
+.pdf-motion-demo {
+  --cycle: 6s;
   --play-state: paused;
 }
 
-.preview.playing {
+.pdf-motion-demo.playing {
   --play-state: running;
 }
 
-.pdf-motion-demo:has(.api-example a:is(:hover, :focus)) .preview {
+.pdf-motion-demo:has(.api-example a:is(:hover, :focus)) {
   --play-state: paused;
+}
+
+.preview {
+  overflow: hidden;
+}
+
+/* With example tabs the active tab shows the progress instead. */
+.pdf-motion-demo:has(.examples) .preview :deep(.progress) {
+  opacity: 0;
 }
 
 .caption {
@@ -169,14 +183,26 @@ button:focus-visible {
 
 .examples {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 5px;
   margin-bottom: 10px;
 }
 
 .examples button {
+  position: relative;
+  overflow: hidden;
   border-color: var(--vp-c-divider);
   padding-inline: 3px;
+  white-space: nowrap;
+}
+
+.tab-progress {
+  position: absolute;
+  inset: auto 0 0;
+  height: 2px;
+  background: var(--vp-c-brand-1);
+  transform: scaleX(0);
+  transform-origin: left;
 }
 
 .examples [aria-pressed='true'] {
@@ -209,8 +235,12 @@ button:focus-visible {
 }
 
 .api-example code {
-  overflow-wrap: anywhere;
+  padding: 0;
+  background: none;
   color: var(--vp-c-text-1);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .api-example a {
@@ -234,5 +264,30 @@ button:focus-visible {
     display: flex;
     gap: 2px;
   }
+
+  .tab-progress {
+    animation: tab-progress var(--cycle) linear 0.2s both; /* starts after the scene transition */
+    animation-play-state: var(--play-state);
+  }
+
+  .scene-enter-active,
+  .scene-leave-active {
+    transition: opacity 0.2s ease, transform 0.2s ease;
+  }
+
+  .scene-enter-from {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+
+  .scene-leave-to {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+@keyframes tab-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }
 </style>
